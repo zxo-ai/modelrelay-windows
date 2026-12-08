@@ -97,6 +97,7 @@ class Record:
     state: str
     result: str = ""
     copied: bool = False
+    conversation_id: str = ""
 
 
 class ScrollPane(tk.Frame):
@@ -519,6 +520,7 @@ class Window:
         self.cancel_button = self.btn(line, "取消执行", self.cancel)
         self.out_status = self.label(self.out_card, "任务执行后，返回内容会显示在这里。", 9, fg=MUTED, wrap=True)
         self.out_status.pack(fill="x", pady=(self.px(6), 0))
+        self.resume_output = self.btn(self.out_card, "继续原 Antigravity 会话", lambda: self._resume(self.last_record))
         self.output_frame, self.output = self.text_box(self.out_card, 8, True)
         self.copy_prompt = self.btn(self.out_card, "复制任务内容", lambda: self._copy(
             self.last_record.task if self.last_record else "", "已复制原任务。"))
@@ -657,6 +659,8 @@ class Window:
         self.copy_history = self.btn(buttons, "复制结果", lambda: self._copy(
             self._result_text(self._selected_record()) if self._selected_record() else "", "已复制记录中的结果。"))
         self.copy_history.pack(side="left", padx=self.px(5))
+        self.resume_history = self.btn(self.hist_detail_card, "继续原 Antigravity 会话",
+                                       lambda: self._resume(self._selected_record()))
 
     def _queue_layout(self, event):
         if event.widget is not self.root or self.closing:
@@ -1020,15 +1024,18 @@ class Window:
         self.cancel_button.state(["!disabled"])
 
         def worker():
+            conversation_id = ""
             try:
                 result = self.api.run(e, task, cancel_event)
             except Exception as exc:
                 state = "已取消" if cancel_event.is_set() else "失败"
-                output = "已取消本次本地执行。" if cancel_event.is_set() else str(exc) or type(exc).__name__
+                output = "已取消本次本地执行。" if state == "已取消" else str(exc) or type(exc).__name__
+                if state == "失败" and isinstance(exc, providers.AntigravityTurnError):
+                    conversation_id = exc.conversation_id
             else:
                 state = "已取消" if cancel_event.is_set() else "已完成"
                 output = "已取消本次本地执行。" if cancel_event.is_set() else (result or "")
-            self.events.put(("result", (record, state, output, state == "失败")))
+            self.events.put(("result", (record, state, output, state == "失败", conversation_id)))
 
         threading.Thread(target=worker, name="ModelRelay-dispatch", daemon=True).start()
 
@@ -1038,9 +1045,10 @@ class Window:
             self._caption(self.out_status, "正在取消执行…")
             self.cancel_event.set()
 
-    def _finish(self, record, state, result, penalty):
+    def _finish(self, record, state, result, penalty, conversation_id=""):
         record.state = state
         record.result = result
+        record.conversation_id = conversation_id
         if penalty:
             self.router.report_failure(record.target_id)
         self.running = None
@@ -1075,6 +1083,9 @@ class Window:
         self._set_text(self.output, output)
         self.output_frame.pack_forget()
         self.copy_prompt.pack_forget()
+        self.resume_output.pack_forget()
+        if r.conversation_id:
+            self.resume_output.pack(anchor="w", pady=(self.px(6), 0))
         if output:
             self.output_frame.pack(fill="x", pady=(self.px(7), 0))
         self.copy_output.state(["!disabled" if output else "disabled"])
@@ -1279,11 +1290,24 @@ class Window:
 
     def _show_record(self):
         r = self._selected_record()
+        self.resume_history.grid_remove()
         if r:
             self.hist_title.configure(text=self.t(r.name))
             self.hist_meta.configure(text=_join(self.t(r.channel), self.t(r.state), r.when))
             self._set_text(self.hist_text, self.t("任务内容") + "\n" + r.task + "\n\n" + self.t("执行结果") + "\n" + self._result_text(r))
             self.copy_history.state(["!disabled" if self._result_text(r) else "disabled"])
+            if r.conversation_id:
+                self.resume_history.grid(row=4, column=0, sticky="w", pady=(self.px(5), 0))
+
+    def _resume(self, record):
+        if not record or not record.conversation_id:
+            return
+        try:
+            self.api.resume_antigravity(record.target_id, record.conversation_id)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._message("无法打开原 Antigravity 会话。{detail}", detail=str(exc))
+        else:
+            self._message("已在终端中打开原 Antigravity 会话。")
 
     def _reuse(self):
         r = self._selected_record()
