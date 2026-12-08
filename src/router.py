@@ -1,0 +1,208 @@
+"""Local routing and per-entry preferences. Task text is never persisted here."""
+import json
+import math
+import os
+import tempfile
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Lock, RLock
+
+import domain
+from models import Choice, Endpoint, Quota, percent_text
+
+
+class Router:
+    def __init__(self, settings_path=None, clock=None, discover=None, read_quotas=None):
+        self._path = Path(settings_path) if settings_path is not None else (
+            Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ZXO" / "ModelRelay" / "preferences.json"
+        )
+        self._now = clock or (lambda: datetime.now(UTC))
+        self._discover = discover
+        self._read_quotas = read_quotas
+        self._gate = RLock()
+        self._refresh_gate = Lock()
+        self._found: dict[str, Endpoint] = {}
+        self._quotas: dict[str, Quota] = {}
+        self._failures: dict[str, datetime] = {}
+        self._manual = {}
+        self._strengths = {}
+        self._load()
+
+    @property
+    def endpoints(self) -> list[Endpoint]:
+        with self._gate:
+            return [self._profile(e) for e in self._found.values()]
+
+    def refresh(self):
+        # Provider calls run outside the state lock so the GUI can continue to display its last snapshot.
+        import providers
+        import quota_reader
+        with self._refresh_gate:
+            endpoints = (self._discover or providers.discover)()
+            readings = (self._read_quotas or quota_reader.read)(endpoints)
+            with self._gate:
+                now = self._now()
+                for e in endpoints:
+                    latest = readings.get(e.id)
+                    previous = self._quotas.get(e.id)
+                    old_entry = self._found.get(e.id)
+                    if (not e.available or old_entry is None or old_entry.launch_target != e.launch_target
+                            or previous is None or previous.remaining_percent != 0 or latest is None
+                            or latest.remaining_percent is not None or latest.observed_utc is not None):
+                        continue
+                    if previous.expires_utc and previous.expires_utc > now and (
+                            previous.reset_utc is None or previous.reset_utc > now):
+                        # A probe failure cannot undo a still-valid zero or extend its original lifetime.
+                        readings[e.id] = replace(previous, detail="本次刷新未取得新读数，沿用上次核实的零额度。\n"
+                                                 + latest.detail)
+                self._found = {e.id: e for e in endpoints}
+                self._quotas = readings
+
+    def _profile(self, e: Endpoint) -> Endpoint:
+        return replace(e, strengths=self._strengths.get(e.id, e.strengths))
+
+    def has_manual(self, id: str) -> bool:
+        with self._gate:
+            return id in self._manual
+
+    def get_strengths(self, id: str) -> tuple[str, ...]:
+        with self._gate:
+            return self._profile(self._found[id]).strengths
+
+    def set_strengths(self, id: str, strengths):
+        with self._gate:
+            if id not in self._found:
+                raise ValueError("该入口已不存在，请刷新。")
+            updated = dict(self._strengths)
+            if strengths is None:
+                updated.pop(id, None)
+            else:
+                values = tuple(dict.fromkeys(strengths))
+                if any(s not in domain.KEYS for s in values):
+                    raise ValueError("未知任务领域。")
+                updated[id] = values
+            self._save(self._manual, updated)
+
+    def set_manual(self, id: str, percent: float, valid_hours: int):
+        if not isinstance(percent, (float, int)) or not math.isfinite(percent) or not 0 <= percent <= 100:
+            raise ValueError("剩余百分比必须在 0 到 100 之间。")
+        if not isinstance(valid_hours, int) or not 1 <= valid_hours <= 168:
+            raise ValueError("有效期必须为 1 到 168 个小时。")
+        with self._gate:
+            if id not in self._found:
+                raise ValueError("该入口已不存在，请刷新。")
+            now = self._now()
+            updated = self._manual.copy()
+            updated[id] = {"remaining": percent, "observed": now.isoformat(),
+                           "expires": (now + timedelta(hours=valid_hours)).isoformat()}
+            self._save(updated, self._strengths)
+
+    def clear_manual(self, id: str):
+        with self._gate:
+            if id in self._manual:
+                updated = self._manual.copy()
+                updated.pop(id)
+                self._save(updated, self._strengths)
+
+    def _load(self):
+        try:
+            if self._path.stat().st_size > 512 * 1024:
+                return
+            data = json.loads(self._path.read_text("utf-8"))
+            if not isinstance(data, dict) or data.get("version") != 1:
+                return
+            for key, entry in data.get("manual", {}).items():
+                try:
+                    self._parse_manual(entry)
+                    self._manual[key] = entry
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    continue
+            self._strengths = {k: tuple(dict.fromkeys(v)) for k, v in data.get("strengths", {}).items()
+                               if isinstance(v, list) and all(s in domain.KEYS for s in v)}
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            pass
+
+    def _save(self, manual, strengths):
+        payload = {"version": 1, "manual": manual, "strengths": strengths}
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        stage = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False, dir=self._path.parent) as stream:
+                stage = Path(stream.name)
+                json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(stage, self._path)
+            self._manual, self._strengths = manual, strengths
+        finally:
+            if stage is not None:
+                stage.unlink(missing_ok=True)
+
+    @staticmethod
+    def _parse_manual(entry) -> Quota:
+        n = float(entry["remaining"])
+        observed = datetime.fromisoformat(entry["observed"])
+        expires = datetime.fromisoformat(entry["expires"])
+        if not (0 <= n <= 100 and observed.tzinfo and expires.tzinfo and
+                observed < expires <= observed + timedelta(hours=168)):
+            raise ValueError("无效的手工记录。")
+        return Quota(remaining_percent=n, source="手工记录", observed_utc=observed, expires_utc=expires,
+                     detail="针对该入口手工填写；切换服务账号后需重新核对。")
+
+    def _effective(self, id, now):
+        official = self._quotas.get(id)
+        manual = self._parse_manual(self._manual[id]) if id in self._manual else None
+        for q in (official, manual):
+            if q is None or q.remaining_percent is None or not 0 <= q.remaining_percent <= 100:
+                continue
+            if any(ts is not None and (ts.tzinfo is None or ts <= now) for ts in (q.expires_utc, q.reset_utc)):
+                continue
+            return q
+        q = official or manual
+        if q is None:
+            return Quota(detail="暂无此入口的可核实读数，可手工记录。")
+        if q.remaining_percent is None:
+            return q
+        return replace(q, remaining_percent=None, detail="读数已过期，请刷新或重新记录。")
+
+    def get_quota(self, id: str) -> Quota:
+        with self._gate:
+            return self._effective(id, self._now())
+
+    def report_failure(self, id: str):
+        with self._gate:
+            self._failures[id] = self._now() + timedelta(minutes=5)
+
+    def rank(self, selected_domain=None, prompt="") -> list[Choice]:
+        topic = selected_domain if selected_domain in domain.KEYS else domain.detect(prompt)
+        with self._gate:
+            choices = []
+            now = self._now()
+            for original in self._found.values():
+                e = self._profile(original)
+                q = self._effective(e.id, now)
+                match = topic in e.strengths
+                score = 45 if match else 16
+                reason = ["适合" + topic if match else "可承接" + topic + "任务"]
+                n = q.remaining_percent
+                if n is None:
+                    reason.append("额度未知")
+                else:
+                    reason.append("剩余 " + percent_text(n))
+                    score += -24 if n < 10 else round(n * 0.42) + 8
+                if e.can_execute:
+                    score += 18
+                    reason.append("可直接运行")
+                else:
+                    reason.append("手动转交")
+                if self._failures.get(e.id, now) > now:
+                    score -= 90
+                    reason.append("近期调用失败，已降低优先级")
+                eligible = e.available and n != 0
+                if not e.available:
+                    reason.insert(0, "入口不可用")
+                elif not eligible:
+                    reason.insert(0, "额度已用完")
+                choices.append(Choice(endpoint=e, quota=q, score=score, eligible=eligible, reason=" · ".join(reason)))
+            return sorted(choices, key=lambda c: (not c.eligible, -c.score, not c.endpoint.can_execute, c.endpoint.id))
