@@ -263,5 +263,135 @@ print(json.dumps({"type":"turn.completed"}))"""
                 providers._execute(["nonexistent.exe"], None, stop, 3, workdir=folder)
 
 
+class AntigravityStreamTests(unittest.TestCase):
+    # Google Antigravity CLI's headless protocol uses incremental text_delta values.
+    def step(self, index, kind, state, text=None, **fields):
+        step = {"conversation_id": "chat", "step_index": index, "step_type": kind, "state": state, **fields}
+        if text is not None:
+            step["text_delta"] = text
+        return {"event": "step_update", "step_update": step}
+
+    def result(self, status="SUCCESS", response="", **fields):
+        return {"event": "result", "result": {
+            "conversation_id": "chat", "status": status, "response": response, **fields}}
+
+    def parse(self, *events):
+        return providers._agy_answer("\n".join(json.dumps(event) for event in events))
+
+    def test_empty_success_recovers_the_completed_response_step(self):
+        text = self.parse(
+            self.step(0, "user_input", "DONE"),
+            self.step(1, "agent_response", "DONE", "I'll check."),
+            self.step(2, "tool", "DONE", tool_info={"name": "test", "output": "private tool data"}),
+            self.step(3, "agent_response", "ACTIVE", "结果"),
+            self.step(3, "agent_response", "ACTIVE", "是\n"),
+            self.step(3, "agent_response", "DONE", "42"),
+            self.step(4, "checkpoint", "DONE"),
+            self.result(),
+        )
+        self.assertEqual(text, "结果是\n42")
+        self.assertEqual(self.parse(self.step(3, "agent_response", "DONE", "draft"),
+                                    self.result(response="official final")), "official final")
+
+    def test_status_and_explicit_error_take_precedence_over_partial_text(self):
+        step = self.step(1, "agent_response", "DONE", "partial")
+        for status in ("CANCELED", "INTERRUPTED", "INVALID", "WAITING", "RUNNING"):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                self.parse(step, self.result(status, response="not completed"))
+        with self.assertRaisesRegex(RuntimeError, "test provider error"):
+            self.parse(step, self.result("ERROR", error="test provider error"))
+
+    def test_an_unfinished_turn_cannot_reuse_text_from_progress_tools_or_an_earlier_turn(self):
+        prior = [
+            self.step(0, "agent_response", "DONE", "earlier answer"),
+            self.result(response="earlier answer"),
+            self.step(1, "user_input", "DONE"),
+            self.step(2, "tool", "DONE", tool_info={"name": "test", "output": "tool output"}),
+            self.step(3, "agent_response", "ACTIVE", "unfinished"),
+        ]
+        with self.assertRaises(RuntimeError):
+            self.parse(*prior, self.result())
+        with self.assertRaises(RuntimeError):
+            self.parse(*prior)
+        with self.assertRaises(RuntimeError):
+            self.parse(self.step(0, "agent_response", "DONE", "no terminal result"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows subprocess diagnostics")
+    def test_zero_exit_without_an_answer_preserves_the_tool_confirmation_cause(self):
+        task = "Private QA task 17-Q 👋"
+        denial = "Print mode: soft-denying tool confirmation at step 2"
+        program = (
+            "import json, sys\n"
+            "task = json.loads(sys.stdin.buffer.readline())['message']['content']\n"
+            f"print({denial!r}, file=sys.stderr)\n"
+            "sys.stderr.buffer.write(('Request: ' + task).encode('utf-8'))\n"
+            "print(json.dumps({'event': 'result', 'result': {'status': 'CANCELED', 'response': ''}}))\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp) / "agy_fixture.py"
+            fixture.write_text(program, encoding="utf-8")
+            target = providers._Target("antigravity-cli:test", "CLI", sys.executable,
+                                       script=str(fixture), model="test")
+            with patch.dict(providers._TARGETS, {target.id: target}, clear=True):
+                with self.assertRaises(RuntimeError) as raised:
+                    providers.run(Endpoint(target.id), task, threading.Event())
+        self.assertIn(denial, str(raised.exception))
+        self.assertNotIn(task, str(raised.exception))
+
+    @unittest.skipUnless(os.name == "nt", "Windows subprocess diagnostics")
+    def test_log_only_tool_denial_from_an_empty_success_is_recoverable(self):
+        from i18n import tr
+
+        session = "01234567-89ab-4def-8123-0123456789ab"
+        denial = 'Print mode: soft-denying tool confirmation "ReadFile" at step 2'
+        task = "Private request 59"
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp) / "agy_fixture.py"
+            fixture.write_text(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "log = Path(sys.argv[sys.argv.index('--log-file') + 1])\n"
+                "Path(__file__).with_suffix('.path').write_text(str(log), encoding='utf-8')\n"
+                "prompt = json.loads(sys.stdin.buffer.readline())['message']['content']\n"
+                f"log.write_text(prompt + '\\n' + {denial!r} + '\\nUnrelated session data', encoding='utf-8')\n"
+                f"print(json.dumps({self.step(1, 'agent_response', 'DONE', '测试进展', conversation_id=session)!r}))\n"
+                f"print(json.dumps({self.result(conversation_id=session)!r}))\n", encoding="utf-8")
+            target = providers._Target("antigravity-cli:test", "CLI", sys.executable,
+                                       script=str(fixture), model="test")
+            with patch.dict(providers._TARGETS, {target.id: target}, clear=True):
+                with self.assertRaises(providers.AntigravityTurnError) as raised:
+                    providers.run(Endpoint(target.id), task, threading.Event())
+            self.assertEqual(raised.exception.conversation_id, session)
+            self.assertFalse(Path(fixture.with_suffix(".path").read_text(encoding="utf-8")).exists())
+        for language, hint in (("en", "approval"), ("zh", "确认")):
+            text = tr(str(raised.exception), language)
+            self.assertIn(hint, text)
+            self.assertIn(denial, text)
+            self.assertNotIn(task, text)
+            self.assertNotIn("测试进展", text)
+            self.assertNotIn("Unrelated session data", text)
+
+    @unittest.skipUnless(os.name == "nt", "Windows interactive console")
+    def test_resume_uses_the_discovered_executable_and_valid_session_only(self):
+        session = "01234567-89ab-4def-8123-0123456789ab"
+        target = providers._Target("antigravity-cli", "CLI", r"C:\fixture\agy.exe")
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(providers._TARGETS, {target.id: target}, clear=True), \
+                patch.object(providers, "_roots", return_value=(Path(temp),)), \
+                patch.object(providers.subprocess, "Popen") as launch:
+            for endpoint, conversation in ((target.id, ""), (target.id, "--help"),
+                                           (target.id, session + " --another"), ("codex-cli", session)):
+                with self.subTest(endpoint=endpoint, conversation=conversation), self.assertRaises(ValueError):
+                    providers.resume_antigravity(endpoint, conversation)
+            launch.assert_not_called()
+            providers.resume_antigravity("antigravity-cli:old-model", session.upper())
+            args, options = launch.call_args
+            self.assertEqual(args[0], [target.path, "--mode", "plan", "--conversation", session])
+            self.assertTrue(Path(options["cwd"]).is_relative_to(Path(temp)))
+            self.assertTrue(Path(options["cwd"]).is_dir())
+            self.assertIs(options["shell"], False)
+            self.assertEqual(options["creationflags"], providers.subprocess.CREATE_NEW_CONSOLE)
+
+
 if __name__ == "__main__":
     unittest.main()
