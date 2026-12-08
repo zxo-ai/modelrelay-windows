@@ -117,7 +117,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(w.amount.cget("text"), "0%")
         self.assertTrue(w.use_button.instate(["disabled"]))
         w.clear_quota.invoke()
-        self.assertEqual(w.amount.cget("text"), "未知")
+        self.assertEqual(w.amount.cget("text"), "Unknown")
         w.search_var.set("cli")
         self.until(lambda: w.entries.selection() == ("cli",))
         w.manual_var.set("1")
@@ -187,7 +187,7 @@ class DesktopTests(unittest.TestCase):
                 with patch.object(w.router, "_read_quotas", side_effect=OSError("模拟暂时离线")):
                     w.refresh_button.invoke()
                     self.until(lambda: not w.refreshing)
-                self.assertEqual(w.notice.cget("text"), "刷新失败。模拟暂时离线")
+                self.assertEqual(w.notice.cget("text"), "Refresh failed. 模拟暂时离线")
 
                 entered = threading.Event()
                 release = threading.Event()
@@ -208,8 +208,80 @@ class DesktopTests(unittest.TestCase):
                     finally:
                         release.set()
                     self.until(lambda: not w.refreshing)
-                expected = "已复制执行结果。" if copy_during_retry else ""
+                expected = "Result copied." if copy_during_retry else ""
                 self.assertEqual(w.notice.cget("text"), expected)
+
+    def test_language_switch_preserves_task_filters_and_history(self):
+        from ui import CHANNELS, DOMAINS
+
+        w = self.window
+        self.assertEqual(self.root.title(), "ModelRelay · AI Model Router")
+        self.assertEqual(w.heading.cget("text"), "Routing workspace")
+        self.task("未知")
+        self.select_target("cli")
+        w.domain_combo.current(DOMAINS.index("写作"))
+        with patch.object(self.api, "run", return_value="未知"):
+            w.run_button.invoke()
+            self.until(lambda: w.running is None)
+        self.assertEqual(w.last_record.domain, "写作")
+        self.assertEqual(w.output.get("1.0", "end-1c"), "未知")
+        w.nav["quotas"].invoke()
+        w.channel_combo.current(CHANNELS.index("桌面"))
+        w.channel_combo.event_generate("<<ComboboxSelected>>")
+        w.search_var.set("desktop")
+        self.until(lambda: w.entries.selection() == ("desktop",))
+        w.manual_var.set("16.7")
+        w.validity_combo.current(2)
+        w.language_button.invoke()
+        self.assertEqual(Router(Path(self.temp.name) / "preferences.json").language, "zh")
+        self.assertEqual(self.root.title(), "ModelRelay · AI 模型路由")
+        self.assertEqual(w.heading.cget("text"), "额度与入口")
+        self.assertEqual(w.language_button.cget("text"), "English")
+        self.assertEqual(w.channel_combo.get(), "桌面")
+        self.assertEqual(w.domain_combo.get(), "写作")
+        self.assertEqual(w.validity_combo.get(), "有效 24 小时")
+        self.assertEqual(w.manual_var.get(), "16.7")
+        self.assertEqual(w.search_var.get(), "desktop")
+        self.assertEqual(w.entries.selection(), ("desktop",))
+        self.assertEqual(w.chosen_id, "cli")
+        w.nav["history"].invoke()
+        self.assertEqual(w.hist_text.get("1.0", "end-1c"), "任务内容\n未知\n\n执行结果\n未知")
+        w.language_button.invoke()
+        self.assertEqual(w.hist_text.get("1.0", "end-1c"), "Task\n未知\n\nResult\n未知")
+        self.assertEqual(w.hist_tree.item("0", "values")[-1], "Completed")
+        self.assertEqual(w.channel_combo.get(), "Desktop")
+        self.assertEqual(w.domain_combo.get(), "Writing")
+        self.assertEqual(w.prompt.get("1.0", "end-1c"), "未知")
+        with patch.object(self.root, "clipboard_clear"), patch.object(self.root, "clipboard_append") as copy:
+            w.copy_history.invoke()
+            copy.assert_called_once_with("未知")
+
+    def test_switch_during_execution_and_localize_only_software_truncation(self):
+        from providers import TruncatedResponse
+
+        w = self.window
+        self.task("cancel python code")
+        w.run_button.invoke()
+        self.until(self.api.started.is_set)
+        active_record = w.running
+        w.language_button.invoke()
+        self.assertIs(w.running, active_record)
+        self.assertIn("执行中", w.out_status.cget("text"))
+        w.cancel_button.invoke()
+        w.language_button.invoke()
+        self.until(lambda: w.running is None)
+        self.assertIn("Cancelled", w.out_status.cget("text"))
+        self.assertEqual(self.api.calls, [("run", "cli")])
+        for response, software_notice in ((TruncatedResponse("未知"), True), (str(TruncatedResponse("未知")), False)):
+            self.select_target("cli")
+            self.task("中文任务")
+            with patch.object(self.api, "run", return_value=response):
+                w.run_button.invoke()
+                self.until(lambda: w.running is None)
+            displayed = w.output.get("1.0", "end-1c")
+            self.assertEqual(displayed, response.display(w.t) if software_notice else response)
+            if software_notice:
+                self.assertNotIn("已截断", displayed)
 
     def test_official_usage_button_only_opens_the_channel_owner(self):
         w = self.window

@@ -27,7 +27,20 @@ class Router:
         self._failures: dict[str, datetime] = {}
         self._manual = {}
         self._strengths = {}
+        self._language = "en"
         self._load()
+
+    @property
+    def language(self) -> str:
+        with self._gate:
+            return self._language
+
+    def set_language(self, language: str):
+        if language not in ("en", "zh"):
+            raise ValueError("Unsupported interface language.")
+        with self._gate:
+            if language != self._language:
+                self._save(self._manual, self._strengths, language)
 
     @property
     def endpoints(self) -> list[Endpoint]:
@@ -112,6 +125,8 @@ class Router:
             data = json.loads(self._path.read_text("utf-8"))
             if not isinstance(data, dict) or data.get("version") != 1:
                 return
+            if data.get("language") in ("en", "zh"):
+                self._language = data["language"]
             for key, entry in data.get("manual", {}).items():
                 try:
                     self._parse_manual(entry)
@@ -123,8 +138,9 @@ class Router:
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             pass
 
-    def _save(self, manual, strengths):
-        payload = {"version": 1, "manual": manual, "strengths": strengths}
+    def _save(self, manual, strengths, language=None):
+        language = self._language if language is None else language
+        payload = {"version": 1, "manual": manual, "strengths": strengths, "language": language}
         self._path.parent.mkdir(parents=True, exist_ok=True)
         stage = None
         try:
@@ -134,7 +150,7 @@ class Router:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(stage, self._path)
-            self._manual, self._strengths = manual, strengths
+            self._manual, self._strengths, self._language = manual, strengths, language
         finally:
             if stage is not None:
                 stage.unlink(missing_ok=True)

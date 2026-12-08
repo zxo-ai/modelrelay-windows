@@ -120,6 +120,29 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.router.get_quota("a").remaining_percent, 40)
         self.assertEqual(self.new_router().get_quota("a").remaining_percent, 40)
 
+    def test_language_survives_restart_without_changing_legacy_preferences(self):
+        self.assertEqual(self.router.language, "en")
+        self.router.set_manual("a", 45, 4)
+        self.router.set_strengths("b", ["研究"])
+        legacy = json.loads(self.settings.read_text("utf-8"))
+        del legacy["language"]
+        self.settings.write_text(json.dumps(legacy), encoding="utf-8")
+        upgraded = self.new_router()
+        self.assertEqual(upgraded.language, "en")
+        upgraded.set_language("zh")
+        restored = self.new_router()
+        self.assertEqual(restored.language, "zh")
+        self.assertEqual(restored.get_quota("a").remaining_percent, 45)
+        self.assertEqual(restored.get_strengths("b"), ("研究",))
+        restored.set_manual("b", 34, 1)
+        self.assertEqual(self.new_router().language, "zh")
+        with patch("router.os.replace", side_effect=OSError("write failed")):
+            with self.assertRaises(OSError):
+                restored.set_language("en")
+        self.assertEqual(restored.language, "zh")
+        restored.set_language("en")
+        self.assertEqual(self.new_router().language, "en")
+
     def test_failure_changes_ranking_temporarily(self):
         self.router.report_failure("a")
         self.assertEqual(self.router.rank("编程", "")[0].endpoint.id, "b")

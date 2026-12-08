@@ -2,7 +2,6 @@
 import ctypes
 import os
 import sys
-from pathlib import Path
 
 
 def main():
@@ -13,7 +12,8 @@ def main():
     kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    mutex = kernel.CreateMutexW(None, False, r"Local\ZXO.ModelRelay.Desktop")
+    # An older window may still hold a user's in-memory draft during an upgrade.
+    mutex = kernel.CreateMutexW(None, False, r"Local\ZXO.ModelRelay.Desktop.1.1")
     if not mutex:
         raise ctypes.WinError(ctypes.get_last_error())
     exists = ctypes.get_last_error() == 183
@@ -22,7 +22,8 @@ def main():
         if exists:
             user.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
             user.FindWindowW.restype = wintypes.HWND
-            window = user.FindWindowW(None, "ModelRelay · AI 模型路由")
+            window = (user.FindWindowW("TkTopLevel", "ModelRelay · AI Model Router")
+                      or user.FindWindowW("TkTopLevel", "ModelRelay · AI 模型路由"))
             if window:
                 user.ShowWindow(wintypes.HWND(window), 9)
                 user.SetForegroundWindow(wintypes.HWND(window))
@@ -38,7 +39,14 @@ def main():
         except Exception as error:
             if sys.stderr is not None:
                 raise
-            user.MessageBoxW(None, str(error), "ModelRelay · 无法启动", 0x10)
+            caption = "ModelRelay · Startup error"
+            try:
+                from router import Router
+                if Router().language == "zh":
+                    caption = "ModelRelay · 无法启动"
+            except Exception:
+                pass  # Settings may be the reason startup failed.
+            user.MessageBoxW(None, str(error), caption, 0x10)
             raise SystemExit(1)
     finally:
         kernel.CloseHandle(mutex)
