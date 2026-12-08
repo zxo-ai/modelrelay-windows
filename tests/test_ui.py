@@ -121,16 +121,22 @@ class DesktopTests(unittest.TestCase):
             parent = parent.master
 
     def test_new_task_has_a_visible_composer_at_wide_and_narrow_widths(self):
+        from ui import _work_area
+
         w = self.window
         self.assertEqual(w.language, "en")
         self.assertEqual(w.nav["route"].cget("text").strip(), "New task")
         self.assertFalse(w.recent_buttons)
         self.assertTrue(w.run_button.instate(["disabled"]))
-        for width, height in ((1100, 730), (565, 470)):
+        _, _, screen_w, screen_h, chrome_w, chrome_h = _work_area(self.root)
+        wide = min(w.px(1100), screen_w - chrome_w), min(w.px(730), screen_h - chrome_h)
+        narrow = min(w.px(565), wide[0]), min(w.px(470), wide[1])
+        for width, height in (wide, narrow):
             with self.subTest(width=width):
-                self.root.geometry(f"{w.px(width)}x{w.px(height)}")
-                self.until(lambda: (self.root.winfo_width(), self.root.winfo_height()) ==
-                           (w.px(width), w.px(height)))
+                compact = width / w.scale < 780
+                self.root.geometry(f"{width}x{height}")
+                self.until(lambda: (self.root.winfo_width(), self.root.winfo_height(), w.rail) ==
+                           (width, height, compact))
                 for widget in (w.hero, w.prompt, w.run_button, w.advanced_button,
                                w.nav["route"], w.nav["quotas"], w.nav["history"], w.language_button):
                     self.assert_in_view(widget)
