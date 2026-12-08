@@ -177,6 +177,40 @@ class DesktopTests(unittest.TestCase):
         self.until(lambda: w.amount.cget("text") == "55%")
         self.assertEqual(self.read_count, reads)
 
+    def test_refresh_recovery_only_clears_its_own_error(self):
+        w = self.window
+        self.task("python code")
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        for copy_during_retry in (False, True):
+            with self.subTest(copy_during_retry=copy_during_retry):
+                with patch.object(w.router, "_read_quotas", side_effect=OSError("模拟暂时离线")):
+                    w.refresh_button.invoke()
+                    self.until(lambda: not w.refreshing)
+                self.assertEqual(w.notice.cget("text"), "刷新失败。模拟暂时离线")
+
+                entered = threading.Event()
+                release = threading.Event()
+
+                def slow_read(_entries):
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("Fixture did not release the refresh worker")
+                    return self.readings.copy()
+
+                with patch.object(w.router, "_read_quotas", side_effect=slow_read):
+                    w.refresh_button.invoke()
+                    try:
+                        self.until(entered.is_set)
+                        if copy_during_retry:
+                            with patch.object(self.root, "clipboard_clear"), patch.object(self.root, "clipboard_append"):
+                                w.copy_output.invoke()
+                    finally:
+                        release.set()
+                    self.until(lambda: not w.refreshing)
+                expected = "已复制执行结果。" if copy_during_retry else ""
+                self.assertEqual(w.notice.cget("text"), expected)
+
     def test_official_usage_button_only_opens_the_channel_owner(self):
         w = self.window
         claude = "https://claude.ai/settings/usage"

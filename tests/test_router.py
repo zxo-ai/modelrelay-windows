@@ -79,6 +79,21 @@ class RoutingTests(unittest.TestCase):
         self.router.refresh()
         self.assertIsNone(self.router.get_quota("a").remaining_percent)
 
+    def test_clock_correction_keeps_future_official_and_manual_values_out_of_routing(self):
+        self.readings["a"] = self.reading(70)
+        self.router.refresh()
+        self.router.set_manual("b", 30, 24)
+        sampled = self.now
+        self.now -= timedelta(seconds=20)
+        self.assertEqual(self.router.get_quota("a").remaining_percent, 70)
+        self.now -= timedelta(days=1)
+        for entry in ("a", "b"):
+            q = self.router.get_quota(entry)
+            self.assertIsNone(q.remaining_percent)
+            self.assertEqual(q.observed_utc, sampled)
+        self.router.set_manual("a", 45, 1)
+        self.assertEqual(self.router.get_quota("a").remaining_percent, 45)
+
     def test_new_official_reading_reopens_entry_immediately(self):
         self.readings["a"] = self.reading(0)
         self.router.refresh()

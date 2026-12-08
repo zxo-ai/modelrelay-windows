@@ -137,6 +137,54 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "limit"):
             providers._gemini_answer('{"response":"old","error":{"message":"limit"}}')
 
+    @unittest.skipUnless(os.name == "nt", "Windows subprocess diagnostics")
+    def test_structured_failure_overrides_unrelated_stderr_without_echoing_the_task(self):
+        task = '内部设计草稿\\draft "专用标记" 😀\n客户测试数据只保留在请求中'
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp) / "structured_error.py"
+            fixture.write_text(
+                "import json,sys\n"
+                "task=sys.stdin.buffer.read().decode('utf-8').rstrip('\\n')\n"
+                "reason='Request rejected AQ-177: '+task+' '+('x'*2000)\n"
+                "print(json.dumps({'type':'turn.failed','error':{'message':reason}}))\n"
+                "print('warning: terminal is noninteractive',file=sys.stderr)\n"
+                "raise SystemExit(37)\n", encoding="utf-8")
+            t = providers._Target("codex-cli", "CLI", sys.executable, script=str(fixture))
+            with patch.dict(providers._TARGETS, {t.id:t}, clear=True):
+                with self.assertRaises(RuntimeError) as raised:
+                    providers.run(Endpoint(t.id), task, threading.Event())
+            message = str(raised.exception)
+            self.assertIn("37", message)
+            self.assertIn("Request rejected AQ-177", message)
+            self.assertNotIn("terminal is noninteractive", message)
+            self.assertNotIn("专用标记", message)
+            self.assertNotIn("客户测试数据", message)
+            self.assertLessEqual(len(message), 1024)
+
+    @unittest.skipUnless(os.name == "nt", "Windows subprocess diagnostics")
+    def test_pre_start_stderr_remains_visible_when_no_vendor_error_exists(self):
+        task = "private task alpha\nprivate task beta"
+        with tempfile.TemporaryDirectory() as temp:
+            code = ("import sys;print('unrecognized output');"
+                    "print('Launcher missing package QA-12 / private task beta',file=sys.stderr);raise SystemExit(2)")
+            with self.assertRaises(RuntimeError) as raised:
+                providers._execute([sys.executable, "-c", code], None, None, 5, workdir=temp,
+                                   parse=providers._codex_answer, prompt=task)
+        message = str(raised.exception)
+        self.assertIn("Launcher missing package QA-12", message)
+        self.assertNotIn("unrecognized output", message)
+        self.assertNotIn("private task beta", message)
+
+    def test_long_diagnostic_keeps_public_head_and_tail_without_echoed_document(self):
+        task = "\n".join(f"private line {i}: 客户条目" for i in range(30000))
+        error = "Public cause AQ-177\n" + task + "\n" + "unused detail\n"*250000 + "\n" + task + "\nPublic recovery Q-END"
+        diagnostic = providers._diagnostic(error, task)
+        self.assertIn("Public cause AQ-177", diagnostic)
+        self.assertIn("Public recovery Q-END", diagnostic)
+        self.assertNotIn("private line", diagnostic)
+        self.assertNotIn("客户条目", diagnostic)
+        self.assertLessEqual(len(diagnostic), 1000)
+
     def test_caller_cannot_inject_an_arbitrary_launch_target(self):
         actual = providers._Target("real-web", "网页", "https://example.invalid/")
         spoof = Endpoint(id="real-web", channel="CLI", launch_target="untrusted.exe", available=True, can_execute=True)

@@ -1,6 +1,7 @@
 """Provider format and routing regressions. All reports are synthetic."""
 import pathlib
 import sys
+import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
@@ -279,6 +280,43 @@ class QuotaTests(unittest.TestCase):
             results = read(entries)
         self.assertEqual(probe.call_count, 1)
         self.assertEqual([q.remaining_percent for q in results.values()], [50, 50, 50])
+
+    def test_disconnected_model_group_stays_blocked_until_confirmed_recovery(self):
+        from router import Router
+        now = datetime.now(UTC)
+        reset = now + timedelta(hours=3)
+        entries = [Endpoint(id="antigravity-cli", available=True, launch_target="A.exe")]
+        for model, exe in (("one", "A.exe"), ("two", "A.exe"), ("other", "B.exe")):
+            entries.append(Endpoint(id="antigravity-cli:" + model, model=model, available=True, launch_target=exe))
+        before = agy(agy_group("First", 0, reset, "one"), agy_group("Second", .75, reset, "two"))
+        after = agy(agy_group("First", .35, reset, "one"), agy_group("Second", 0, reset, "two"))
+        failure = QuotaUnavailable("供应商查询失败")
+        with tempfile.TemporaryDirectory() as tmp, patch("quota_reader._fetch", side_effect=[before, failure, after, failure]), \
+                patch("providers.antigravity_quota_label", side_effect=lambda e: e.model):
+            r = Router(pathlib.Path(tmp) / "preferences.json", clock=lambda: now,
+                       discover=lambda: entries, read_quotas=read)
+            def choice(model):
+                return next(c for c in r.rank("编程") if c.endpoint.model == model)
+            r.refresh()
+            previous = choice("one").quota
+            self.assertFalse(choice("one").eligible)
+            self.assertEqual(choice("two").quota.remaining_percent, 75)
+            r.refresh()
+            blocked = choice("one")
+            self.assertFalse(blocked.eligible)
+            self.assertEqual((blocked.quota.remaining_percent, blocked.quota.observed_utc, blocked.quota.expires_utc),
+                             (0, previous.observed_utc, previous.expires_utc))
+            self.assertIn("供应商查询失败", blocked.quota.detail)
+            self.assertIsNone(choice("two").quota.remaining_percent)
+            self.assertNotIn("供应商查询失败", choice("other").quota.detail)
+            r.refresh()
+            self.assertTrue(choice("one").eligible)
+            self.assertEqual(choice("one").quota.remaining_percent, 35)
+            self.assertFalse(choice("two").eligible)
+            now += timedelta(minutes=7)
+            r.refresh()
+            self.assertTrue(choice("two").eligible)
+            self.assertIsNone(choice("two").quota.remaining_percent)
 
 
 if __name__ == "__main__":
