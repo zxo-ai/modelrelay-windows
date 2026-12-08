@@ -16,6 +16,10 @@ _REASONS = {
     "近期调用失败，已降低优先级": "Lower priority after a recent failure",
     "入口不可用": "Endpoint unavailable",
     "额度已用完": "Quota exhausted",
+    "临近重置": "Resets soon",
+    "响应快": "Usually fast",
+    "响应慢": "Usually slow",
+    "不支持执行模式": "No execute mode",
 }
 _QUOTA_MESSAGES = {
     "暂无数据", "未知", "手工记录", "针对该入口手工填写；切换服务账号后需重新核对。",
@@ -68,10 +72,17 @@ _MESSAGES = {
     "CLI 已退出，未返回文本。": "The CLI exited without returning text.",
     "供应商返回错误。": "The provider returned an error.",
     "[响应超长，已截断]": "[Response truncated]",
+    "此入口不支持执行模式。": "This endpoint does not support execute mode.",
+    "执行文件夹不存在，请重新选择。": "The execute-mode folder no longer exists. Choose it again.",
+    "请选择一个具体的项目文件夹，不要选择整个磁盘或用户主目录。":
+        "Choose a specific project folder, not a whole drive or your home folder.",
+    "无效的设置。": "Invalid setting.",
+    "请至少选择一个擅长领域。": "Select at least one strength.",
 }
 
 _MODEL_DESCRIPTION = re.compile(r"(Antigravity 官方目录中的模型|使用本机已安装的模型) ([A-Za-z0-9][A-Za-z0-9_.:/-]{0,199})。")
 _PERCENT = re.compile(r"剩余 ((?:<0\.1|>99\.9|100|-?0|[1-9][0-9]?|(?:0|[1-9][0-9]?)\.[1-9])%)")
+_SUCCESS = re.compile(r"成功率 ((?:100|[1-9]?[0-9])%)")
 _EXIT = re.compile(r"CLI 退出码 (-?[0-9]{1,10})")
 _LOCAL_EXIT = re.compile(r"CLI 退出码 (-?[0-9]{1,10}) · (.+)")
 
@@ -88,7 +99,10 @@ def _reason(text):
             return "Can work with long documents"
         return "Can handle " + _DOMAINS[topic].lower() + " tasks"
     remaining = _PERCENT.fullmatch(text)
-    return remaining.group(1) + " remaining" if remaining else None
+    if remaining:
+        return remaining.group(1) + " remaining"
+    success = _SUCCESS.fullmatch(text)
+    return success.group(1) + " success rate" if success else None
 
 
 def translate(text: str) -> str | None:

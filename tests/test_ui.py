@@ -17,10 +17,12 @@ from router import Router
 class FakeProviders:
     def __init__(self):
         self.calls = []
+        self.workdirs = []
         self.started = threading.Event()
 
-    def run(self, endpoint, prompt, cancel):
+    def run(self, endpoint, prompt, cancel, workdir=None):
         self.calls.append(("run", endpoint.id))
+        self.workdirs.append(workdir)
         self.started.set()
         if prompt.startswith("cancel"):
             if not cancel.wait(4):
@@ -509,6 +511,128 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(displayed, response.display(w.t) if software_notice else response)
             if software_notice:
                 self.assertNotIn("已截断", displayed)
+
+    def test_failed_agent_hands_the_task_to_the_next_and_history_survives_restart(self):
+        import tkinter as tk
+        from history import HistoryStore
+        from ui import Window
+
+        w = self.window
+        self.entries.append(Endpoint("cli2", "Backup CLI", "Fixture", "CLI", strengths=("编程",), available=True,
+                                     can_execute=True, model="Fixture Code 2"))
+        w.refresh_button.invoke()
+        self.until(lambda: not w.refreshing)
+        self.task("Fix this Python function")
+        self.assertIn("Test CLI", w.choice_name.cget("text"))
+        self.assertIn("Backup CLI", w.choice_alts.cget("text"))
+        self.assertTrue(w.choice_breakdown.cget("text").startswith("Score "))
+        self.assert_in_view(w.choice_alts)
+        with patch.object(self.api, "run", side_effect=[RuntimeError("Fixture quota exhausted"), "Fixed"]) as run:
+            w.run_button.invoke()
+            self.until(lambda: w.running is None)
+        record = w.last_record
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual((record.state, record.target_id), ("已完成", "cli2"))
+        self.assertEqual([(a.endpoint_id, a.state) for a in record.attempts], [("cli", "失败"), ("cli2", "已完成")])
+        self.assertEqual(w.output.get("1.0", "end-1c"), "Fixed")
+        self.assertIn("Backup CLI", w.sent_model.cget("text"))
+        self.assertTrue(w.attempts_label.cget("text").startswith("Hand-offs"))
+        self.assertEqual(w.router.stats("cli")["fail"], 1)
+        self.assertEqual(w.router.stats("cli2")["ok"], 1)
+        self.assertNotIn("Fixture quota", (Path(self.temp.name) / "preferences.json").read_text("utf-8"))
+        saved = HistoryStore(Path(self.temp.name) / "history.json").load()
+        self.assertEqual([(r.task, r.result, r.target_id) for r in saved], [("Fix this Python function", "Fixed", "cli2")])
+
+        second_root = tk.Tk()
+        try:
+            again = Window(second_root, Router(Path(self.temp.name) / "preferences.json",
+                                               discover=lambda: self.entries.copy(), read_quotas=lambda _e: {}),
+                           self.api)
+            second_root.update()
+            self.assertEqual(len(again.history), 1)
+            self.assertEqual(len(again.recent_buttons), 1)
+            again.recent_buttons[0].invoke()
+            second_root.update()
+            self.assertEqual(again.output.get("1.0", "end-1c"), "Fixed")
+            self.assertTrue(again.attempts_label.cget("text").startswith("Hand-offs"))
+        finally:
+            for timer in second_root.tk.splitlist(second_root.tk.call("after", "info")):
+                second_root.after_cancel(timer)
+            second_root.destroy()
+
+    def test_execute_mode_runs_in_the_chosen_folder_and_only_offers_capable_agents(self):
+        w = self.window
+        self.entries[0] = Endpoint("cli", "Test CLI", "Fixture", "CLI", strengths=("编程",), available=True,
+                                   can_execute=True, can_act=True, model="Fixture Code 1")
+        w.refresh_button.invoke()
+        self.until(lambda: not w.refreshing)
+        folder = Path(self.temp.name) / "project"
+        folder.mkdir()
+        self.task("Fix the failing unit test")
+        self.assertEqual(w.mode_button.cget("text"), "Ask mode")
+        with patch("ui.filedialog.askdirectory", return_value=str(folder)) as ask:
+            w.mode_button.invoke()
+        ask.assert_called_once()
+        self.assertTrue(w.execute_mode)
+        self.assertEqual(w.router.setting("workdir"), str(folder.resolve()))
+        self.assertEqual(w.mode_button.cget("text"), "Execute mode")
+        self.assert_in_view(w.mode_note)
+        self.assertIn(str(folder.resolve()), w.mode_note.cget("text"))
+        self.select_target("desktop")
+        self.assertTrue(w.run_button.instate(["disabled"]))
+        self.assertIn("No execute mode", w.choice_reason.cget("text"))
+        self.select_target("")
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        self.assertEqual(self.api.workdirs, [folder.resolve()])
+        self.assertEqual((w.last_record.mode, w.last_record.workdir), ("执行", str(folder.resolve())))
+        self.assertIn("Execute mode", w.out_status.cget("text"))
+        self.assertFalse(w.mode_note.winfo_ismapped())
+        w.nav["route"].invoke()
+        self.until(lambda: w.mode_note.winfo_ismapped())
+        w.mode_button.invoke()
+        self.assertFalse(w.execute_mode)
+        self.assertFalse(w.mode_note.winfo_ismapped())
+        folder.rmdir()
+        with patch("ui.filedialog.askdirectory", return_value="") as ask:
+            w.mode_button.invoke()
+        ask.assert_called_once()
+        self.assertFalse(w.execute_mode)
+        self.task("Explain this Python error")
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        self.assertEqual(self.api.workdirs, [folder.resolve(), None])
+
+    def test_options_persist_and_history_can_be_cleared(self):
+        w = self.window
+        path = Path(self.temp.name) / "history.json"
+        self.task("python code")
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        self.assertTrue(path.exists())
+        w.advanced_button.invoke()
+        w.option_vars["auto_fallback"].set(False)
+        w._option_changed("auto_fallback")
+        self.assertFalse(Router(Path(self.temp.name) / "preferences.json").setting("auto_fallback"))
+        w.nav["history"].invoke()
+        with patch("ui.messagebox.askyesno", return_value=False):
+            w.clear_history.invoke()
+        self.assertEqual(len(w.history), 1)
+        with patch("ui.messagebox.askyesno", return_value=True):
+            w.clear_history.invoke()
+        self.assertEqual(w.history, [])
+        self.assertFalse(path.exists())
+        self.assertEqual(w.recent_buttons, [])
+        self.until(lambda: w.empty_history.winfo_ismapped())
+        w.option_vars["save_history"].set(False)
+        w._option_changed("save_history")
+        self.task("python code again")
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        self.assertEqual(len(w.history), 1)
+        self.assertFalse(path.exists())
+        w.language_button.invoke()
+        self.assertEqual(w.mode_button.cget("text"), "问答模式")
 
     def test_official_usage_button_only_opens_the_channel_owner(self):
         w = self.window

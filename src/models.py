@@ -15,6 +15,7 @@ class Endpoint:
     available: bool = False
     can_execute: bool = False
     model: str = ""
+    can_act: bool = False  # Supports execute mode: edits files and runs commands in a chosen folder.
 
 
 @dataclass
@@ -34,6 +35,7 @@ class Choice:
     reason: str = ""
     eligible: bool = True
     score: int = 0
+    breakdown: tuple[tuple[str, int], ...] = ()
 
 
 def percent_text(value: float | None) -> str:

@@ -170,6 +170,93 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(domain.detect("Compute 17 + 19."), "推理")
         self.assertEqual(domain.detect("a " * 60000 + " 请证明这个公式。"), "推理")
 
+    def test_settings_and_learning_survive_restart_without_task_text(self):
+        self.assertTrue(self.router.setting("direct_only"))
+        self.router.set_setting("auto_fallback", False)
+        self.router.set_setting("workdir", "D:/project")
+        for bad in (("auto_fallback", "yes"), ("unknown", True), ("workdir", 3)):
+            with self.assertRaises(ValueError):
+                self.router.set_setting(*bad)
+        self.router.record_outcome("a", False, 12)
+        self.router.record_outcome("a", True, 30)
+        restored = self.new_router()
+        self.assertFalse(restored.setting("auto_fallback"))
+        self.assertEqual(restored.setting("workdir"), "D:/project")
+        self.assertEqual(restored.stats("a")["runs"], 2)
+        self.assertEqual(restored.stats("a")["secs"], 30)
+        saved = json.loads(self.settings.read_text("utf-8"))
+        self.assertEqual(saved["version"], 1)
+        self.assertEqual(set(saved["stats"]["a"]), {"ok", "fail", "runs", "secs", "last"})
+        with self.assertRaises(ValueError):
+            restored.set_strengths("a", [])
+
+    def test_recorded_failures_lower_an_agent_and_successes_restore_it(self):
+        self.entries.append(Endpoint("d", "CLI D", "Vendor", "CLI", strengths=("编程",), available=True,
+                                     can_execute=True))
+        self.router.refresh()
+        self.assertEqual(self.router.rank("编程")[0].endpoint.id, "a")
+        for _ in range(3):
+            self.router.record_outcome("a", False)
+        self.router.record_outcome("d", True, 10)
+        self.router.record_outcome("d", True, 12)
+        ranked = self.router.rank("编程")
+        self.assertEqual(ranked[0].endpoint.id, "d")
+        labels = dict(ranked[0].breakdown)
+        self.assertGreater(labels["成功率"], 0)
+        self.assertEqual(labels["响应快"], 3)
+        self.assertIn("成功率 100%", ranked[0].reason)
+        for _ in range(12):
+            self.router.record_outcome("a", True, 20)
+        self.assertEqual(self.router.rank("编程")[0].endpoint.id, "a")
+
+    def test_quota_that_resets_soon_is_spent_before_a_scarce_weekly_one(self):
+        self.entries = [
+            Endpoint("claude-cli", "Claude Code", "Anthropic", "CLI", available=True, can_execute=True),
+            Endpoint("codex-cli", "Codex CLI", "OpenAI", "CLI", available=True, can_execute=True),
+        ]
+        hours = lambda n: self.now + timedelta(hours=n)
+        self.readings = {"claude-cli": Quota(70, "s", "", self.now, hours(10), hours(1)),
+                         "codex-cli": Quota(70, "s", "", self.now, hours(160), hours(1))}
+        self.router.refresh()
+        ranked = {c.endpoint.id: c for c in self.router.rank("推理")}
+        self.assertIn(("临近重置", 10), ranked["claude-cli"].breakdown)
+        self.assertNotIn("临近重置", dict(ranked["codex-cli"].breakdown))
+        self.assertGreater(ranked["claude-cli"].score, ranked["codex-cli"].score)
+        # Coding still goes to the coding specialist when both have the same unhurried quota.
+        self.readings["claude-cli"] = Quota(70, "s", "", self.now, hours(160), hours(1))
+        self.router.refresh()
+        self.assertEqual(self.router.rank("编程")[0].endpoint.id, "codex-cli")
+        self.assertEqual(self.router.rank("写作")[0].endpoint.id, "claude-cli")
+
+    def test_direct_first_and_execute_mode_filter_the_recommendation(self):
+        self.router.set_manual("a", 1, 3)
+        self.assertEqual(self.router.rank("写作")[0].endpoint.id, "b")
+        self.assertEqual(self.router.rank("写作", direct_first=True)[0].endpoint.id, "a")
+        ranked = self.router.rank("编程", execute=True)
+        self.assertFalse(any(c.eligible for c in ranked))
+        self.assertTrue(next(c for c in ranked if c.endpoint.id == "a").reason.startswith("不支持执行模式"))
+        self.entries[0] = Endpoint("a", "CLI A", "Vendor", "CLI", strengths=("编程",), available=True,
+                                   can_execute=True, can_act=True)
+        self.router.refresh()
+        self.assertEqual([c.endpoint.id for c in self.router.rank("编程", execute=True) if c.eligible], ["a"])
+
+    def test_profiles_know_model_families_and_saved_strengths_win(self):
+        import profiles
+
+        opus = Endpoint("antigravity-cli:claude-opus-5-5-medium", "Claude Opus", "Google", "CLI",
+                        model="claude-opus-5-5-medium")
+        gemini = Endpoint("antigravity-cli:gemini-4-neon-medium", "Gemini", "Google", "CLI",
+                          model="gemini-4-neon-medium")
+        local = Endpoint("ollama-cli:gemma3", "Ollama · gemma3", "Ollama", "CLI", model="gemma3")
+        self.assertEqual(profiles.family(opus), "claude-opus")
+        self.assertEqual(profiles.family(gemini), "gemini")
+        self.assertEqual(profiles.family(local), "local")
+        self.assertIsNone(profiles.family(Endpoint("cli")))
+        self.assertGreater(profiles.fit(opus, "写作"), profiles.fit(gemini, "写作"))
+        self.assertGreater(profiles.fit(gemini, "长文档"), profiles.fit(local, "长文档"))
+        self.assertEqual(profiles.fit(gemini, "写作", ("写作",)), profiles.CUSTOM_FIT)
+        self.assertEqual(profiles.default_strengths(Endpoint("codex-cli", model="")), ("编程", "推理"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ("3.14.10", "python-3.14.10-amd64.zip", "cc28026a650970cc1570bb127312f1f9634eb67abfe157ae6ca1acbbc627d091")
 MSI_TOOL = ("3.12.10", "python-3.12.10-embed-amd64.zip", "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3")
-PRODUCT_VERSION = "1.2.0"
+PRODUCT_VERSION = "1.3.0"
 
 
 def digest(path):
@@ -73,7 +73,7 @@ def build(output, cache):
             app.write(ROOT / "assets" / "Feather-LICENSE.txt", "Feather-LICENSE.txt")
         # Smoke-check just the packaged runtime and all application imports.
         py = stage / "runtime" / "python.exe"
-        subprocess.run([py, "-c", "import tkinter, router, ui, providers, quota_reader; print('Runtime imports passed')"],
+        subprocess.run([py, "-c", "import tkinter, router, ui, providers, quota_reader, dispatcher, history, profiles; print('Runtime imports passed')"],
                        cwd=stage, check=True, timeout=45)
         build_python = work / "python-tools"
         with ZipFile(toolchain) as tools:

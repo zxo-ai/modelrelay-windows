@@ -33,6 +33,11 @@ _TARGETS = {}
 _catalog = ("", 0.0, [])
 _desktop_cache = (0.0, {})
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# CLIs whose execute-mode switches were checked against their own --help output
+# (Codex 0.174, Claude Code 2.1.334, Gemini CLI 0.72.1, agy 1.5.26, Grok 1.0.106, Hermes 1.0.0).
+ACT = frozenset({"codex-cli", "claude-cli", "gemini-cli", "antigravity-cli", "grok-cli", "hermes-cli"})
+ASK_TIMEOUT = 600
+ACT_TIMEOUT = 1800
 
 
 @dataclass(frozen=True)
@@ -247,7 +252,8 @@ def discover() -> list[Endpoint]:
         targets[id_] = target
         entries.append(Endpoint(id=id_, name=name, vendor=vendor, channel=channel, strengths=tuple(strengths),
                                 description=detail, launch_target=path, model=model, available=bool(path),
-                                can_execute=bool(path and execute)))
+                                can_execute=bool(path and execute),
+                                can_act=bool(path and execute and id_.split(":", 1)[0] in ACT)))
 
     gemini, script = _gemini(dirs)
     amazon_dirs = [p for p in dirs if re.search(r"[\\/](Amazon Q|AmazonQ|Amazon[\\/]Q)([\\/]|$)", str(p), re.I)]
@@ -348,31 +354,55 @@ def open_endpoint(endpoint: Endpoint) -> None:
         os.startfile(target.path)
 
 
-def _invocation(target, prompt):
+def _invocation(target, prompt, workdir=None):
+    """Build the argument list. With workdir set, the agent may edit files and run commands there."""
     args = [target.path] + ([target.script] if target.script else [])
     data = None
     id_ = target.id.split(":", 1)[0]
+    act = workdir is not None
+    if act and id_ not in ACT:
+        raise RuntimeError("此入口不支持执行模式。")
     if id_ == "codex-cli":
-        args += ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-"]
+        args += ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox",
+                 "workspace-write" if act else "read-only", "--color", "never"]
+        if act:
+            args += ["-C", str(workdir)]
+        args += ["-"]
         data = prompt
     elif id_ == "claude-cli":
-        args += ["--print", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
+        args += ["--print", "--output-format", "json"]
+        if act:
+            args += ["--permission-mode", "acceptEdits", "--allowed-tools", "Bash PowerShell",
+                     "--permission-prompts", "none"]
+        else:
+            args += ["--tools", ""]
+        args += ["--strict-mcp-config", "--no-session-persistence"]
         data = prompt
     elif id_ == "gemini-cli":
-        # The workspace trusted for this invocation is a new, initially empty temporary directory.
-        args += ["--skip-trust", "--approval-mode", "plan", "-p", "Answer the request supplied on standard input.", "--output-format", "json"]
+        # Ask mode trusts only a new, initially empty temporary directory.
+        args += ["--skip-trust", "--approval-mode", "yolo" if act else "plan",
+                 "-p", "Answer the request supplied on standard input.", "--output-format", "json"]
         data = prompt
     elif id_ == "antigravity-cli":
         if target.model:
             args += ["--model", target.model]
-        args += ["--mode", "plan", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]
+        args += ["--mode", "auto" if act else "plan", "--disable-slash-commands",
+                 "--input-format", "stream-json", "--output-format", "stream-json"]
         data = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)
     elif id_ == "hermes-cli":
-        args += ["--ignore-rules", "chat", "--oneshot", "--quiet", "--toolsets", "clarify",
-                 "--max-turns", "1", "--run-budget", "240", "--query-file", "-"]
+        if act:
+            args += ["chat", "--oneshot", "--quiet", "--in", str(workdir), "--yolo",
+                     "--max-turns", "90", "--run-budget", str(ACT_TIMEOUT - 100), "--query-file", "-"]
+        else:
+            args += ["--ignore-rules", "chat", "--oneshot", "--quiet", "--toolsets", "clarify",
+                     "--max-turns", "1", "--run-budget", "240", "--query-file", "-"]
         data = prompt
     elif id_ == "grok-cli":
-        args += ["--permission-mode", "plan", "--no-subagents", "--output-format", "json", "--single=" + prompt]
+        if act:
+            args += ["--always-approve", "--cwd", str(workdir)]
+        else:
+            args += ["--permission-mode", "plan"]
+        args += ["--no-subagents", "--output-format", "json", "--single=" + prompt]
     elif id_ == "copilot-cli":
         args += ["--deny-tool", "*", "--prompt=" + prompt]
     elif id_ in {"kiro-cli", "amazonq-cli"}:
@@ -383,6 +413,21 @@ def _invocation(target, prompt):
     else:
         raise RuntimeError("此入口使用手动交接。")
     return args, data
+
+
+def check_workdir(value) -> Path:
+    """Validate a folder chosen for execute mode. Whole drives and the home folder itself are refused."""
+    if not value or not str(value).strip():
+        raise ValueError("执行文件夹不存在，请重新选择。")
+    try:
+        folder = Path(value).resolve(strict=True)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        raise ValueError("执行文件夹不存在，请重新选择。") from None
+    if not folder.is_dir():
+        raise ValueError("执行文件夹不存在，请重新选择。")
+    if folder == Path(folder.anchor) or folder == Path.home().resolve():
+        raise ValueError("请选择一个具体的项目文件夹，不要选择整个磁盘或用户主目录。")
+    return folder
 
 
 def _events(text):
@@ -627,13 +672,16 @@ _READ_ANSWER = {"codex-cli": _codex_answer, "grok-cli": _result_answer, "claude-
                 "antigravity-cli": _agy_answer, "gemini-cli": _gemini_answer}
 
 
-def run(endpoint: Endpoint, prompt: str, cancel: threading.Event) -> str:
+def run(endpoint: Endpoint, prompt: str, cancel: threading.Event, *, workdir=None) -> str:
+    """Run one task. With workdir, the agent works in that folder and may change files there."""
     target = _resolve(endpoint)
     if cancel.is_set():
         raise InterruptedError("任务已取消。")
     if not prompt.strip() or "\0" in prompt:
         raise ValueError("请输入不含空字符的任务文本。")
-    args, data = _invocation(target, prompt)
+    if workdir is not None:
+        workdir = check_workdir(workdir)
+    args, data = _invocation(target, prompt, workdir)
     if len(subprocess.list2cmdline(args).encode("utf-16-le")) // 2 >= 32767:
         raise ValueError("文本超出此 CLI 的 Windows 参数长度限制，请缩短文本或选用支持标准输入的入口。")
     env = {**os.environ, "NO_COLOR": "1"}
@@ -641,7 +689,7 @@ def run(endpoint: Endpoint, prompt: str, cancel: threading.Event) -> str:
         if target.model not in _local_models():
             raise RuntimeError("本机模型已不可用，请刷新入口后重新选择。")
         env["OLLAMA_HOST"] = "127.0.0.1:11434"
-    folder = Path(tempfile.mkdtemp(prefix="ModelRelay-"))
+    folder = workdir or Path(tempfile.mkdtemp(prefix="ModelRelay-"))
     try:
         cli = target.id.split(":")[0]
         parse = _READ_ANSWER.get(cli)
@@ -652,12 +700,14 @@ def run(endpoint: Endpoint, prompt: str, cancel: threading.Event) -> str:
                 log = cleanup.enter_context(tempfile.NamedTemporaryFile(prefix="ModelRelay-agy-", suffix=".log",
                                                                         delete_on_close=False))
                 args += ["--log-file", log.name]
-            return _execute(args, data, cancel, 300, workdir=folder, env=env,
+            return _execute(args, data, cancel, ACT_TIMEOUT if workdir else ASK_TIMEOUT, workdir=folder, env=env,
                             tail_stdout=cli in {"antigravity-cli", "codex-cli"}, parse=parse, prompt=prompt, agy_log=log)
     finally:
-        # Third-party processes may create files. Never recurse through their output or links.
-        with contextlib.suppress(OSError):
-            folder.rmdir()
+        # Third-party processes may create files. Never recurse through their output or links,
+        # and never remove a folder the user chose.
+        if workdir is None:
+            with contextlib.suppress(OSError):
+                folder.rmdir()
 
 
 class _BasicJob(ctypes.Structure):

@@ -1,6 +1,7 @@
 import ast
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -91,6 +92,7 @@ class ProviderTextTests(unittest.TestCase):
             self.assertEqual(i18n.tr(message, "en"), provider_text.translate(message))
             self.assertEqual(i18n.tr(message, "zh"), message)
 
+    @unittest.skipUnless(os.name == "nt", "Windows subprocess adapter")
     def test_real_child_output_keeps_answers_and_vendor_diagnostics_opaque(self):
         raw = "额度未知\n剩余 92% 👋\n[响应超长，已截断]"
         packet = {"type": "result", "subtype": "success", "result": raw}
