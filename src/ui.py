@@ -144,6 +144,7 @@ class Window:
         self.api = provider_api
         self.events = queue.Queue()
         self.ready = self.refreshing = self.closing = False
+        self.showing_refresh_error = False
         self.running = None
         self.cancel_event = None
         self.history = []
@@ -655,7 +656,8 @@ class Window:
             pane.canvas.yview_moveto(max(0, next_top) / max(1, pane.inner.winfo_height()))
             return
 
-    def _message(self, text):
+    def _message(self, text, *, refresh_error=False):
+        self.showing_refresh_error = refresh_error
         self.notice.configure(text=text)
         if text:
             self.notice.grid()
@@ -753,10 +755,12 @@ class Window:
         self.refresh_button.state(["!disabled"])
         if error is not None:
             self.sync_text.configure(text="刷新失败")
-            self._message("刷新失败。" + (error or "请稍后重试。"))
+            self._message("刷新失败。" + (error or "请稍后重试。"), refresh_error=True)
             if not self.ready:
                 self.choice_name.configure(text="暂时无法检测入口")
             return
+        if self.showing_refresh_error:
+            self._message("")
         self.ready = True
         self.sync_text.configure(text="上次刷新  " + datetime.now().strftime("%H:%M:%S"))
         self._targets()

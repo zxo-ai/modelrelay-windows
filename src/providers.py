@@ -394,6 +394,51 @@ def _events(text):
             yield event
 
 
+class _ProviderFailure(RuntimeError):
+    """A recognized vendor failure envelope, distinct from malformed or incomplete output."""
+
+
+def _diagnostic(text, prompt=""):
+    """Keep the cause compact and omit a request echoed by the CLI."""
+    # Only compare the head and tail we might actually show. Verbose CLI failures can be several MiB.
+    chunks = [text[:2048], text[-1024:]] if len(text) > 3072 else [text]
+    chunks = [_ANSI.sub("", chunk).replace("\r\n", "\n").strip() for chunk in chunks]
+    normalized = prompt.replace("\r\n", "\n").strip()
+    marker = "[任务已省略]"
+    if normalized:
+        for ascii_mode in (None, False, True):
+            def encode(value):
+                return value if ascii_mode is None else json.dumps(value, ensure_ascii=ascii_mode)[1:-1]
+
+            raw = normalized if ascii_mode is None else prompt
+            whole = encode(raw) if len(raw) <= 3072 else ""
+            head, tail = encode(raw[:64])[:64], encode(raw[-64:])[-64:]
+            for i, chunk in enumerate(chunks):
+                if whole and len(whole) < 4:
+                    chunk = re.sub(r"(?<!\w)" + re.escape(whole) + r"(?!\w)", marker, chunk)
+                elif whole:
+                    chunk = chunk.replace(whole, marker)
+                # At a capture boundary only a prefix or suffix of the echoed request may fit.
+                if len(raw) > 64:
+                    if len(chunks) == 2 and i == 1 and tail in chunk:
+                        chunk = marker + chunk.rpartition(tail)[2]
+                    elif head in chunk:
+                        chunk = chunk.partition(head)[0] + marker
+                    elif tail in chunk:
+                        chunk = marker + chunk.rpartition(tail)[2]
+                chunks[i] = chunk
+        if "\n" in normalized:
+            # Avoid allocating a list of every line in a large document.
+            sample = "\n".join(chunks)
+            for line in re.finditer(r"[^\n]+", normalized):
+                if line.end() - line.start() <= 3072:
+                    part = line.group().strip()
+                    if len(part) >= 4 and part in sample:
+                        chunks = [chunk.replace(part, marker) for chunk in chunks]
+    text = "\n…\n".join(chunks)
+    return text[:700] + "\n…\n" + text[-297:] if len(text) > 1000 else text
+
+
 def _codex_answer(text):
     message = ""
     error = ""
@@ -418,7 +463,9 @@ def _codex_answer(text):
             done = True
     if done and message:
         return message
-    raise RuntimeError((error or "Codex 未返回已完成的最终回答。")[:1500])
+    if error:
+        raise _ProviderFailure(error)
+    raise RuntimeError("Codex 未返回已完成的最终回答。")
 
 
 def _result_answer(text):
@@ -433,7 +480,9 @@ def _result_answer(text):
         reasons = result.get("errors")
         if not answer and isinstance(reasons, list):
             answer = "\n".join(reason for reason in reasons if isinstance(reason, str))
-        raise RuntimeError((answer if isinstance(answer, str) and answer.strip() else "CLI 报告本次任务失败。")[:1500])
+        if isinstance(answer, str) and answer.strip():
+            raise _ProviderFailure(answer)
+        raise RuntimeError("CLI 报告本次任务失败。")
     if not isinstance(answer, str) or not answer.strip():
         raise RuntimeError("CLI 的最终结果没有文本。")
     return answer.strip()
@@ -447,7 +496,10 @@ def _gemini_answer(text):
     if isinstance(body, dict):
         error = body.get("error")
         if isinstance(error, dict):
-            raise RuntimeError(str(error.get("message") or "Gemini 报告任务失败。")[:1500])
+            reason = error.get("message")
+            if isinstance(reason, str) and reason.strip():
+                raise _ProviderFailure(reason)
+            raise RuntimeError("Gemini 报告任务失败。")
         answer = body.get("response")
         if not error and isinstance(answer, str) and answer.strip():
             return answer.strip()
@@ -467,7 +519,10 @@ def _agy_answer(text):
             answer = result.get("response")
             if result.get("status") != "ERROR" and isinstance(answer, str) and answer.strip():
                 return answer.strip()
-            raise RuntimeError(str(result.get("error") or "Antigravity 未返回回答。")[:1500])
+            reason = result.get("error")
+            if isinstance(reason, str) and reason.strip():
+                raise _ProviderFailure(reason)
+            raise RuntimeError("Antigravity 未返回回答。")
     raise RuntimeError("Antigravity 未返回完整的最终回答。")
 
 
@@ -494,8 +549,11 @@ def run(endpoint: Endpoint, prompt: str, cancel: threading.Event) -> str:
         cli = target.id.split(":")[0]
         parse = _READ_ANSWER.get(cli)
         text = _execute(args, data, cancel, 300, workdir=folder, env=env,
-                        tail_stdout=cli in {"antigravity-cli", "codex-cli"}, parse=parse)
-        return parse(text) if parse else text
+                        tail_stdout=cli in {"antigravity-cli", "codex-cli"}, parse=parse, prompt=prompt)
+        try:
+            return parse(text) if parse else text
+        except _ProviderFailure as reason:
+            raise RuntimeError(_diagnostic(str(reason), prompt)) from None
     finally:
         # Third-party processes may create files. Never recurse through their output or links.
         with contextlib.suppress(OSError):
@@ -559,7 +617,8 @@ def read_cli_output(args, *, timeout, workdir, env=None):
     return _execute(args, None, None, timeout, workdir=workdir, env=env, output_limit=256*1024)
 
 
-def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=False, parse=None, output_limit=4*1024*1024):
+def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=False, parse=None,
+             output_limit=4*1024*1024, prompt=""):
     if cancel and cancel.is_set():
         raise InterruptedError("任务已取消。")
     job = _Job()
@@ -613,17 +672,20 @@ def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=Fals
         text = _ANSI.sub("", output.decode("utf-8", "replace")).strip()
         detail = _ANSI.sub("", error.decode("utf-8", "replace")).strip()
         if process.returncode:
+            diagnostic = detail
             if parse and text:
                 try:
                     parse(text)
-                except RuntimeError as reason:
-                    # Prefer a supplier's structured failure, preserving useful stderr-only startup failures.
-                    if not detail:
-                        detail = str(reason)
-            diagnostic = detail or ("" if parse else text)
-            raise RuntimeError(f"CLI 退出码 {process.returncode}\n{diagnostic[-1800:]}".strip())
+                except _ProviderFailure as reason:
+                    diagnostic = str(reason)
+                except RuntimeError as malformed:
+                    if not diagnostic:
+                        diagnostic = str(malformed)
+            elif not parse and not diagnostic:
+                diagnostic = text
+            raise RuntimeError(f"CLI 退出码 {process.returncode}\n{_diagnostic(diagnostic, prompt)}".strip())
         if not text:
-            raise RuntimeError(("CLI 已退出，未返回文本。\n" + detail[-1200:]).strip())
+            raise RuntimeError(("CLI 已退出，未返回文本。\n" + _diagnostic(detail, prompt)).strip())
         if clipped:
             text += "\n[响应超长，已截断]"
         return text

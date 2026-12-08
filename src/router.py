@@ -156,6 +156,9 @@ class Router:
         for q in (official, manual):
             if q is None or q.remaining_percent is None or not 0 <= q.remaining_percent <= 100:
                 continue
+            observed = q.observed_utc
+            if observed is not None and (observed.tzinfo is None or observed - now > timedelta(seconds=30)):
+                continue
             if any(ts is not None and (ts.tzinfo is None or ts <= now) for ts in (q.expires_utc, q.reset_utc)):
                 continue
             return q
@@ -164,7 +167,7 @@ class Router:
             return Quota(detail="暂无此入口的可核实读数，可手工记录。")
         if q.remaining_percent is None:
             return q
-        return replace(q, remaining_percent=None, detail="读数已过期，请刷新或重新记录。")
+        return replace(q, remaining_percent=None, detail="读数不在当前有效时间内，请刷新或重新记录。")
 
     def get_quota(self, id: str) -> Quota:
         with self._gate:

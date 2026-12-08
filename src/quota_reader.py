@@ -652,13 +652,18 @@ def read(endpoints: list[Endpoint]) -> dict[str, Quota]:
     """Return one fresh reading per available adapter; model siblings share one API call."""
     models = [e for e in endpoints if e.available and e.id.startswith("antigravity-cli:")]
     def capture(endpoint):
+        # Only model entries dispatched by this CLI can share its protocol result.
+        siblings = []
+        if endpoint.id == "antigravity-cli":
+            target = os.path.normcase(endpoint.launch_target)
+            siblings = [e for e in models if os.path.normcase(e.launch_target) == target]
         try:
             data = _fetch(endpoint)
             now = datetime.now(UTC)
             readings = {endpoint.id: parse_quota(endpoint.id, data, now, panel_clock=_GEMINI_CLOCK)}
-            if endpoint.id == "antigravity-cli" and models:
+            if siblings:
                 from providers import antigravity_quota_label
-                for model in models:
+                for model in siblings:
                     name = antigravity_quota_label(model)
                     if name:
                         readings[model.id] = parse_quota(endpoint.id, data, now, name)
@@ -669,7 +674,9 @@ def read(endpoints: list[Endpoint]) -> dict[str, Quota]:
             detail = str(exc)
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, subprocess.SubprocessError):
             detail = "CLI 未返回可核实的账户额度，请在对应客户端查看。"
-        return {endpoint.id: Quota(source=SOURCES[endpoint.id], detail=detail)}
+        # Explicit failure evidence allows the router to retain a previously
+        # verified model-specific zero until its original expiry or reset.
+        return {e.id: Quota(source=SOURCES[endpoint.id], detail=detail) for e in (endpoint, *siblings)}
     available = [e for e in endpoints if e.available and e.id in SOURCES]
     with ThreadPoolExecutor(max_workers=len(SOURCES)) as pool:
         return {key: quota for readings in pool.map(capture, available) for key, quota in readings.items()}
