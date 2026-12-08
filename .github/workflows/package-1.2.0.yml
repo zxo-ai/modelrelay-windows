@@ -5,7 +5,7 @@ name: Build ModelRelay 1.2.0 release assets
     paths: [.github/workflows/package-1.2.0.yml]
 permissions: {}
 env:
-  SOURCE_TREE: 896e173b693aad55193042a0ba33ef6a414ec7c9
+  SOURCE_TREE: a74a1fee062b49381c0b86fcd34fdd9ac570225c
 jobs:
   build:
     if: github.repository == 'zxo-ai/modelrelay-windows' && !github.event.repository.private
