@@ -1,0 +1,42 @@
+name: Prepare ModelRelay 1.2.0 source branch
+'on':
+  push:
+    branches: [codex/package-1.2.0]
+    paths: [.github/workflows/sync-source-1.2.0.yml]
+permissions: {}
+jobs:
+  source:
+    if: github.repository == 'zxo-ai/modelrelay-windows' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {path: handoff, persist-credentials: false}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: 90397e1700ec603a4a10de59ee9d648a6b70e759, path: source}
+      - name: Verify the release patch and create the source branch
+        env:
+          BASE_COMMIT: 90397e1700ec603a4a10de59ee9d648a6b70e759
+          SOURCE_TREE: 896e173b693aad55193042a0ba33ef6a414ec7c9
+          PATCH_HASH: a6facccea315db8fb99b28d68569c2b7525d6a2b6c7055ba1c55137bb252abf6
+          DEST: refs/heads/codex/workspace-1.2.0
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE_COMMIT"
+          test "$(git ls-remote --heads origin refs/heads/main | cut -f1)" = "$BASE_COMMIT"
+          patch="$RUNNER_TEMP/modelrelay-source.patch"
+          base64 -d ../handoff/frozen-1.2.0.patch.b64 | gzip -dc > "$patch"
+          echo "$PATCH_HASH  $patch" | sha256sum -c -
+          git apply --binary --index "$patch"
+          test "$(git write-tree)" = "$SOURCE_TREE"
+          if test -n "$(git ls-remote --heads origin "$DEST")"; then
+            git fetch --depth=1 origin "$DEST"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$SOURCE_TREE"
+          else
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Redesign the ModelRelay desktop task workspace'
+            git push origin "HEAD:$DEST"
+          fi
+          echo "Verified source tree: $SOURCE_TREE" >> "$GITHUB_STEP_SUMMARY"
