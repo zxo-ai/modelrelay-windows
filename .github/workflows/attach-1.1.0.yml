@@ -1,0 +1,65 @@
+name: Attach verified ModelRelay 1.1.0 assets to the existing draft
+'on':
+  push:
+    branches: [codex/package-1.1.0]
+    paths: [.github/workflows/attach-1.1.0.yml]
+permissions: {actions: read, contents: write}
+jobs:
+  attach:
+    if: github.repository == 'zxo-ai/modelrelay-windows' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MAIN_SHA: d4557e31a08e32212fae223dd92748f90fc554a2
+      SOURCE_TREE: 6ce9472d7297d7af06efc277e55e92f9c5ae8c28
+      BUNDLE_SHA: f4d58b256431ad89cd9f1388208047f391ff65cda56fb516d7e1e6275fc720e8
+    steps:
+      - name: Authenticate the build and check every source file
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/commits/main" | jq -e --arg m "$MAIN_SHA" --arg t "$SOURCE_TREE" '.sha==$m and .commit.tree.sha==$t'
+          gh api "$repo/actions/runs/48127514992" | jq -e '.conclusion=="success" and .head_sha=="c2bdbca5659aca81fef5ba3f9a0c75dc253e760d" and .path==".github/workflows/package-1.1.0.yml"'
+          gh api "$repo/actions/artifacts/16196159227" | jq -e --arg d "sha256:$BUNDLE_SHA" '.workflow_run.id==48127514992 and .digest==$d and .name=="modelrelay-1.1.0" and (.expired|not)'
+          gh api "$repo/actions/artifacts/16196159227/zip" > bundle.zip
+          echo "$BUNDLE_SHA  bundle.zip" | sha256sum -c
+          gh api "$repo/git/trees/$SOURCE_TREE?recursive=1" > tree.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          from zipfile import ZipFile
+          names = {"ModelRelay-1.1.0-source.zip", "ModelRelay-1.1.0-Windows-x64.msi", "SHA256SUMS.txt"}
+          with ZipFile("bundle.zip") as zipped:
+              assert len(zipped.namelist()) == 3 and set(zipped.namelist()) == names
+              for name in names:
+                  Path(name).write_bytes(zipped.read(name))
+          expected = {x["path"]: x["sha"] for x in json.loads(Path("tree.json").read_text())["tree"] if x["type"]=="blob"}
+          with ZipFile("ModelRelay-1.1.0-source.zip") as source:
+              files=[x for x in source.namelist() if not x.endswith("/")]
+              assert len(files) == len(expected) == 25 and set(files)==set(expected)
+              assert source.comment.decode()==os.environ["MAIN_SHA"]
+              for name in files:
+                  data=source.read(name)
+                  assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==expected[name]
+          PY
+          sha256sum -c SHA256SUMS.txt
+          sha256sum ModelRelay-1.1.0-Windows-x64.msi ModelRelay-1.1.0-source.zip SHA256SUMS.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Attach to v1.1.0 without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          id="$(gh api "$repo/releases?per_page=100" | jq -er '[.[] | select(.tag_name=="v1.1.0" and .draft and .author.login=="zxo-ai")] | if length==1 then .[0].id else error("A unique owner-created draft is required") end')"
+          for file in ModelRelay-1.1.0-Windows-x64.msi ModelRelay-1.1.0-source.zip SHA256SUMS.txt; do
+            data="$(gh api "$repo/releases/$id")"
+            jq -e --arg m "$MAIN_SHA" '.draft and .tag_name=="v1.1.0" and .author.login=="zxo-ai" and (.target_commitish=="main" or .target_commitish==$m)' <<< "$data" >/dev/null
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            if jq -e --arg f "$file" 'any(.assets[]; .name==$f)' <<< "$data" >/dev/null; then
+              jq -e --arg f "$file" --arg d "$digest" 'any(.assets[]; .name==$f and .state=="uploaded" and .digest==$d)' <<< "$data" >/dev/null
+              continue
+            fi
+            curl --fail-with-body -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' --data-binary "@$file" "https://uploads.github.com/$repo/releases/$id/assets?name=$file" |
+              jq -e --arg d "$digest" '.state=="uploaded" and .digest==$d'
+          done
