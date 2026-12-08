@@ -1,0 +1,102 @@
+name: Build ModelRelay 1.1.1 release assets
+'on':
+  push:
+    branches: [codex/package-1.1.1]
+    paths: [.github/workflows/package-1.1.1.yml]
+permissions: {}
+env:
+  SOURCE_TREE: 34466dd12766c675128e34a0732cfbfdaf04531f
+jobs:
+  build:
+    if: github.repository == 'zxo-ai/modelrelay-windows' && !github.event.repository.private
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {ref: main, persist-credentials: false}
+      - name: Verify the approved source tree, test and package it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse 'HEAD^{tree}') -cne $env:SOURCE_TREE) { throw 'Unexpected main tree' }
+          $python = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.*/x64/python.exe" |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+\.\d+\.\d+$' -and [version]$_.Directory.Parent.Name -ge [version]'3.12' } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$python) { throw 'Preinstalled Python 3.12+ required' }
+          New-Item -Type Directory out | Out-Null
+          git -c core.autocrlf=false archive --format=zip --output out/ModelRelay-1.1.1-source.zip HEAD
+          Expand-Archive out/ModelRelay-1.1.1-source.zip -DestinationPath verified
+          & $python.FullName verified/tools/package.py
+          Copy-Item verified/artifacts/ModelRelay-1.1.1-Windows-x64.msi out
+          $msi = (Resolve-Path out/ModelRelay-1.1.1-Windows-x64.msi).Path
+          $extract = Join-Path $env:RUNNER_TEMP 'modelrelay-admin'
+          $argsMSI = '/a "{0}" /qn /norestart TARGETDIR="{1}"' -f $msi,$extract
+          $setup = Start-Process msiexec.exe -ArgumentList $argsMSI -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Administrative extraction failed, MSI code $($setup.ExitCode)" }
+          $apps = @(Get-ChildItem -LiteralPath $extract -Recurse -File -Filter ModelRelay.pyz)
+          if ($apps.Count -ne 1) { throw 'Unexpected MSI payload layout' }
+          $payload = $apps[0].Directory.FullName
+          @'
+          import hashlib, json, sys
+          from pathlib import Path
+          from zipfile import ZipFile
+          digest = lambda data: hashlib.sha256(data).hexdigest()
+          def manifest(rows):
+              return digest(json.dumps(sorted(rows), separators=(",", ":"), ensure_ascii=True).encode())
+          base = Path(sys.argv[1])
+          rows = []
+          for path in base.rglob("*"):
+              if path.is_file():
+                  if path.suffix.lower() in {".zip", ".pyz"}:
+                      with ZipFile(path) as archive:
+                          members = [(x.filename, digest(archive.read(x))) for x in archive.infolist() if not x.is_dir()]
+                          assert len(members) == len({name for name, _ in members})
+                          checksum = manifest(members)
+                  else:
+                      checksum = digest(path.read_bytes())
+                  rows.append((path.relative_to(base).as_posix(), checksum))
+          print(len(rows), manifest(rows))
+          assert len(rows) == 42 and manifest(rows) == sys.argv[2]
+          '@ | & $python.FullName - $payload 'f61f81c754d844a4fb657767ea8e09f67c9d05614b521b8446169b7925c8de12'
+          $env:MODELRELAY_GUI_TEST = '1'
+          & (Join-Path $payload 'runtime/python.exe') -c "import sys,unittest,ui; from pathlib import Path; assert 'ModelRelay.pyz' in ui.__file__; suite=unittest.defaultTestLoader.discover(str(Path('verified/tests').resolve())); assert suite.countTestCases()==84; r=unittest.TextTestRunner().run(suite); sys.exit(not(r.wasSuccessful() and not r.skipped))"
+          $manifest = Get-ChildItem out -File | Sort-Object Name | ForEach-Object {
+            (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() + '  ' + $_.Name
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'out/SHA256SUMS.txt'), ($manifest -join "`n") + "`n")
+          $manifest
+          $manifest | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: modelrelay-1.1.1, path: out/, if-no-files-found: error, retention-days: 3}
+  attach-to-draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: modelrelay-1.1.1}
+      - name: Attach only to the owner's existing 1.1.1 draft
+        env: {GH_TOKEN: '${{ github.token }}'}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          repo="repos/$GITHUB_REPOSITORY"
+          main="$(gh api "$repo/commits/main")"
+          test "$(jq -r .commit.tree.sha <<< "$main")" = "$SOURCE_TREE"
+          id="$(gh api "$repo/releases?per_page=100" | jq -er '[.[] | select(.tag_name=="v1.1.1" and .draft and .author.login=="zxo-ai")] | if length == 1 then .[0].id else error("One matching draft is required") end')"
+          for file in ModelRelay-1.1.1-Windows-x64.msi ModelRelay-1.1.1-source.zip SHA256SUMS.txt; do
+            release="$(gh api "$repo/releases/$id")"
+            jq -e --arg sha "$(jq -r .sha <<< "$main")" '.draft and .tag_name=="v1.1.1" and (.target_commitish=="main" or .target_commitish==$sha)' <<< "$release" >/dev/null
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            if jq -e --arg f "$file" 'any(.assets[]; .name==$f)' <<< "$release" >/dev/null; then
+              jq -e --arg f "$file" --arg d "$digest" 'any(.assets[]; .name==$f and .state=="uploaded" and .digest==$d)' <<< "$release" >/dev/null
+              continue
+            fi
+            curl --fail-with-body -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" "https://uploads.github.com/$repo/releases/$id/assets?name=$file" |
+              jq -e --arg d "$digest" '.state=="uploaded" and .digest==$d'
+          done
