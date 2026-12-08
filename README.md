@@ -1,62 +1,65 @@
 # ZXO ModelRelay
 
-ModelRelay 是 Windows 上的多模型桌面入口。它读取本机 AI 工具公开的用量，按任务领域、剩余额度和执行方式推荐入口。输入任务后可以先看推荐理由，再决定发给哪一个模型。
+English · [简体中文](README.zh-CN.md)
 
-![Windows 路由工作台的演示画面，使用模拟额度](docs/preview.png)
+ModelRelay is a Windows desktop app that helps you choose which AI tool to use for a task. Enter a prompt to see the recommended model, its available quota and the reason for the recommendation. You decide when to send the task.
 
-## 安装
+## Install
 
-在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases) 下载 `ModelRelay-1.0.1-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
+Download `ModelRelay-1.1.0-Windows-x64.msi` from [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases/latest). Run the installer, then open **ZXO ModelRelay** from the desktop or Start menu. It installs for the current user on Windows 10 or 11 x64 and includes Python and Tk. You can uninstall it from Windows Settings.
 
-首版 MSI 没有发行者代码签名，内含的 Python 运行程序保留 Python Software Foundation 的签名。发布页附有 SHA-256 校验值，可用 PowerShell 核对下载文件。
+The interface opens in English. Click **简体中文** next to **Refresh** in the upper right to switch to Chinese. Click **English** there to switch back. ModelRelay remembers your choice on the next launch and keeps existing quota and routing preferences.
+
+The release includes a SHA-256 checksum. The MSI is unsigned. The bundled Python executables retain their Python Software Foundation signatures.
 
 ```powershell
-Get-FileHash .\ModelRelay-1.0.1-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\ModelRelay-1.1.0-Windows-x64.msi -Algorithm SHA256
 ```
 
-## 使用
+## Use the router
 
-1. 在任务页输入问题。可自动识别领域，也可选择编程、推理、写作、研究、长文档或通用。
-2. 查看推荐入口、模型、额度和理由。需要指定服务时可手选入口。
-3. 对受支持的 CLI，点击派发会将任务交给本机该工具，在窗口中显示实际结果。支持取消。对桌面和网页入口，软件复制任务并打开目标，由你粘贴发送。
-4. 在额度页查看信息来源、观测时间、各时间窗口与重置时间。没有可核实数据时，可为单个入口录入带有效期的百分比，也可调整该入口擅长的领域。
+1. Enter a task. Let ModelRelay detect the task type, or select a domain such as coding, reasoning, writing, research or long documents.
+2. Review the recommended model and quota. You can also pick an available endpoint yourself.
+3. For supported CLIs, run the task to see its response in the app. You can cancel an active task. For desktop and web endpoints, ModelRelay copies the prompt and opens the selected tool so you can paste it and send it there.
+4. Open the quota view to inspect the source, observation time, usage windows and reset times. When a provider has no verified balance, you can record a percentage with an expiry time or edit the task domains for that endpoint.
 
-Claude、GitHub Copilot、ChatGPT 和 Codex 的额度详情另有供应商用量页或官方指南。按钮只打开网页，方便核对当前登录账号的额度。[Claude 用量说明](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) · [GitHub Copilot 用量说明](https://docs.github.com/en/copilot/how-tos/manage-and-track-spending/monitor-ai-usage) · [ChatGPT 与 Codex 用量说明](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits)
+The task history belongs to the current window. Changing the interface language preserves the original prompt and model response.
 
-### 额度来源
+### Quota sources
 
-| 入口 | 数据来源与范围 |
+| Endpoint | What ModelRelay reads |
 | --- | --- |
-| Codex CLI | 当前账号的本地 app-server 限额查询。列出服务返回的适用窗口。 |
-| Claude Code | 本机 Claude 的 `/usage`。遇到型号专属窗口时，用只读的 `/model` 查询当前型号并匹配适用限制。 |
-| Google Antigravity CLI | `agy usage --json` 与本机型号目录。各型号按供应商返回的模型组匹配。 |
-| Grok CLI | 本机 Grok ACP 的只读订阅用量接口。服务返回的额外点数单独说明。 |
-| Gemini 桌面 | 可识别的中文官方用量面板打开时，通过 Windows 可访问性读取面板公开的窗口信息。 |
-| Hermes | 查询当前服务提供方的 `hermes usage --json`。不同提供方和账号可返回不同字段。 |
-| 其他桌面、CLI、网页 | 根据本机安装和供应商能力显示可用状态。没有可靠百分比时显示「未知」，可手工记录。 |
+| Codex CLI | Rate-limit windows returned by the local app server for the active account. |
+| Claude Code | The local `/usage` report and, when needed, `/model` to identify the applicable model-specific window. |
+| Google Antigravity CLI | `agy usage --json` and the local model catalog. Models in the same provider group share a quota. |
+| Grok CLI | Subscription usage from the local Grok ACP interface. Additional credits are listed separately when available. |
+| Gemini desktop | Supported usage windows shown on the open official usage page, read through Windows accessibility. |
+| Hermes | Usage fields reported by the configured provider through `hermes usage --json`. |
+| Other desktop, CLI and web endpoints | Local availability. A missing percentage is shown as unknown. |
 
-有效官方百分比优先于手工记录。额度为零的入口会退出推荐，过期的百分比恢复为未知。来源不同的窗口和不同账号入口的数字各自计算。模型擅长领域是可编辑的路由偏好。最近一次失败会暂时降低该入口的排名，再次提交由你决定。
+A current official reading takes precedence over a manual entry. An endpoint with a verified zero balance stays out of recommendations while that reading is valid. Expired percentages become unknown. A recent failed call temporarily lowers the endpoint's rank. To send the task again, select an endpoint and run it.
 
-### 本机数据
+Quota details for supported services include links to the provider's usage page or help for the signed-in account. [Claude usage](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) · [GitHub Copilot usage](https://docs.github.com/en/copilot/how-tos/manage-and-track-spending/monitor-ai-usage) · [ChatGPT and Codex usage](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits)
 
-ModelRelay 沿用各工具已有的登录状态。任务只在你点击派发时发给所选服务。转交模式会更新 Windows 剪贴板。软件本身把手工额度与领域偏好保存在 `%LOCALAPPDATA%\ZXO\ModelRelay\preferences.json`。当前窗口中的任务和结果保存在内存；供应商客户端可以按自己的设置保存会话或使用记录。额度刷新可能访问对应供应商的账户服务。
+### Local data
 
-## 从源码运行和构建
+ModelRelay uses each tool's existing sign-in. Running a task sends the prompt to the selected service. A manual handoff updates the Windows clipboard. Quota refreshes can contact the corresponding account service. ModelRelay saves the interface language, manual quotas and domain preferences in `%LOCALAPPDATA%\ZXO\ModelRelay\preferences.json`. It keeps prompts and responses in the current window's memory. Provider tools may retain sessions according to their own settings.
 
-在 Windows x64 上使用带 Tk 的 CPython 3.12 或更高版本，在仓库根目录运行下列命令。
+## Run and build from source
+
+On Windows x64, use CPython 3.12 or newer with Tk. From the repository root run:
 
 ```powershell
 py src\__main__.py
 ```
 
-运行回归测试和构建离线安装包。
+Run the tests and build the offline installer:
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path src).Path
+$env:MODELRELAY_GUI_TEST = '1'
 py -m unittest discover -s tests -v
 py tools\package.py
 ```
 
-要运行会创建临时测试窗口的原生控件测试，可先设置 `$env:MODELRELAY_GUI_TEST = '1'`，再运行测试命令。
-
-构建器从 python.org 下载固定版本的官方运行时，验证 SHA-256，再用 Windows Installer 创建 MSI。安装包和校验文件位于 `artifacts\`，内含的 CPython 和 Tcl/Tk 保留其随附许可。开发和使用本软件不需要向 ModelRelay 提供 API 密钥。
+The GUI tests open temporary native windows. The build downloads pinned Python distributions from python.org, verifies their SHA-256 hashes and writes an MSI and its checksum to `artifacts\`. CPython and Tcl/Tk retain their accompanying licenses.
