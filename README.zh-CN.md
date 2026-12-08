@@ -4,28 +4,28 @@
 
 ModelRelay 是 Windows 上的多模型桌面入口。它读取本机 AI 工具公开的用量，按任务领域、剩余额度和执行方式推荐入口。输入任务后可以先看推荐理由，再决定发给哪一个模型。
 
-![Windows 路由工作台的演示画面，使用模拟额度](docs/preview.png)
+![任务结果显示所选模型、当时的选择理由和回答，图中使用演示任务和额度](docs/preview.png)
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases) 下载 `ModelRelay-1.1.1-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
+在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases/latest) 下载 `ModelRelay-1.2.0-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
 
 此版本的 MSI 没有发行者代码签名，内含的 Python 运行程序保留 Python Software Foundation 的签名。发布页附有 SHA-256 校验值，可用 PowerShell 核对下载文件。
 
 ```powershell
-Get-FileHash .\ModelRelay-1.1.1-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\ModelRelay-1.2.0-Windows-x64.msi -Algorithm SHA256
 ```
 
 ## 使用
 
-1. 在任务页输入问题。可自动识别领域，也可选择编程、推理、写作、研究、长文档或通用。
-2. 查看推荐入口、模型、额度和理由。需要指定服务时可手选入口。
-3. 对受支持的 CLI，点击派发会将任务交给本机该工具，在窗口中显示实际结果。支持取消。对桌面和网页入口，软件复制任务并打开目标，由你粘贴发送。
-4. 在额度页查看信息来源、观测时间、各时间窗口与重置时间。没有可核实数据时，可为单个入口录入带有效期的百分比，也可调整该入口擅长的领域。
+1. 打开「新任务」即可打字。输入后可以看到推荐的模型和理由。「路由选项」允许你更改任务类型或指定入口。
+2. 点击「发送」或按 **Ctrl+Enter**。使用支持派发的 CLI 时，软件立即显示实际选定的模型和理由，随后显示回答。执行过程中可以取消。对于桌面和网页入口，点击「复制并打开入口」，再到对应客户端粘贴发送。
+3. 点侧栏「最近任务」中的一条记录，即可回看原问题、实际模型、选择理由和回答。点「新任务」可回到输入框。
+4. 在「额度」里查看来源、使用窗口和重置时间。没有可核实读数时，可为指定入口录入带有效期的百分比，也可调整它擅长的领域。
 
 Claude、GitHub Copilot、ChatGPT 和 Codex 的额度详情另有供应商用量页或官方指南。按钮只打开网页，方便核对当前登录账号的额度。[Claude 用量说明](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) · [GitHub Copilot 用量说明](https://docs.github.com/en/copilot/how-tos/manage-and-track-spending/monitor-ai-usage) · [ChatGPT 与 Codex 用量说明](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits)
 
-界面默认使用英文。点击右上角 **Refresh** 旁边的 **简体中文** 就能切换。切回时点同一位置的 **English**。下次启动会记住选择，已有的手工额度和领域偏好会保留。
+首次打开默认使用英文。点击侧栏底部的语言按钮可在 **简体中文** 和 **English** 之间切换。下次启动会记住选择，已有的手工额度和领域偏好会保留。
 
 Antigravity 等待输入或需要你确认工具操作时，可以在结果区或本次记录中继续原 Antigravity 会话。软件会在交互终端打开同一条对话，由你查看并决定是否批准，任务不会重复发送。
 

@@ -46,7 +46,8 @@ class DesktopTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.entries = [
-            Endpoint("cli", "Test CLI", "Fixture", "CLI", strengths=("编程",), available=True, can_execute=True),
+            Endpoint("cli", "Test CLI", "Fixture", "CLI", strengths=("编程",), available=True,
+                     can_execute=True, model="Fixture Code 1"),
             Endpoint("desktop", "Test Desktop", "Fixture", "桌面", strengths=("写作",), available=True),
         ]
         now = datetime.now(UTC)
@@ -87,16 +88,173 @@ class DesktopTests(unittest.TestCase):
         self.fail("Timed out waiting for the native GUI")
 
     def task(self, text):
+        if self.window.view_record is not None:
+            self.window.nav["route"].invoke()
         self.window.prompt.delete("1.0", "end")
         self.window.prompt.insert("1.0", text)
         self.until(lambda: self.window.debounce is None)
         self.window.update_route()
 
     def select_target(self, id):
+        if self.window.view_record is not None:
+            self.window.nav["route"].invoke()
+        if not self.window.fields.winfo_manager():
+            self.window.advanced_button.invoke()
         box = self.window.target_combo
         box.current(self.window.target_ids.index(id))
         box.event_generate("<<ComboboxSelected>>")
         self.until(lambda: self.window.chosen_id == id)
+
+    def assert_in_view(self, widget):
+        self.root.update_idletasks()
+        self.assertTrue(widget.winfo_viewable(), str(widget))
+        x, y = widget.winfo_rootx(), widget.winfo_rooty()
+        width, height = widget.winfo_width(), widget.winfo_height()
+        self.assertGreater(min(width, height), 1, str(widget))
+        parent = widget.master
+        while parent is not None:
+            left, top = parent.winfo_rootx(), parent.winfo_rooty()
+            self.assertGreaterEqual(x, left - 1, str(widget))
+            self.assertGreaterEqual(y, top - 1, str(widget))
+            self.assertLessEqual(x + width, left + parent.winfo_width() + 1, str(widget))
+            self.assertLessEqual(y + height, top + parent.winfo_height() + 1, str(widget))
+            parent = parent.master
+
+    def test_new_task_has_a_visible_composer_at_wide_and_narrow_widths(self):
+        w = self.window
+        self.assertEqual(w.language, "en")
+        self.assertEqual(w.nav["route"].cget("text").strip(), "New task")
+        self.assertFalse(w.recent_buttons)
+        self.assertTrue(w.run_button.instate(["disabled"]))
+        for width, height in ((1100, 730), (565, 470)):
+            with self.subTest(width=width):
+                self.root.geometry(f"{w.px(width)}x{w.px(height)}")
+                self.until(lambda: (self.root.winfo_width(), self.root.winfo_height()) ==
+                           (w.px(width), w.px(height)))
+                for widget in (w.hero, w.prompt, w.run_button, w.advanced_button,
+                               w.nav["route"], w.nav["quotas"], w.nav["history"], w.language_button):
+                    self.assert_in_view(widget)
+        prompt = "Create unit tests for this Python function."
+        w.prompt.insert("1.0", prompt)
+        self.until(lambda: w.run_button.instate(["!disabled"]))
+        self.assertIn("Test CLI", w.choice_name.cget("text"))
+        self.assertIn("Fixture Code 1", w.choice_name.cget("text"))
+        self.assertIn(w.t("适合编程"), w.choice_reason.cget("text"))
+        self.assertIn("72%", w.choice_reason.cget("text"))
+        self.assert_in_view(w.run_button)
+        self.assertEqual(self.api.calls, [])
+
+    def test_recent_task_shows_original_answer_and_route_after_refresh(self):
+        w = self.window
+        question = "Write Python unit tests."
+        answer = "def test_example():\n    assert True"
+        self.task(question)
+        with patch.object(self.api, "run", side_effect=[answer, "Second answer"]) as run:
+            w.run_button.invoke()
+            self.until(lambda: w.running is None)
+            original = w.last_record
+            self.assertEqual(w.sent_prompt.get("1.0", "end-1c"), question)
+            self.assertEqual(w.output.get("1.0", "end-1c"), answer)
+            model = w.sent_model.cget("text")
+            reason = w.sent_reason.cget("text")
+            self.assertIn("Test CLI", model)
+            self.assertIn("Fixture Code 1", model)
+            self.assertIn(w.t("适合编程"), reason)
+            self.assertIn("72%", reason)
+            w.nav["route"].invoke()
+            self.assertEqual(w.prompt.get("1.0", "end-1c"), "")
+            self.task("Second Python task")
+            w.run_button.invoke()
+            self.until(lambda: w.running is None)
+            self.assertEqual(len(w.recent_buttons), 2)
+            w.nav["route"].invoke()
+            draft = "Unsent draft for later"
+            self.task(draft)
+            self.entries = [entry for entry in self.entries if entry.id != "cli"]
+            w.refresh_button.invoke()
+            self.until(lambda: not w.refreshing)
+            w.recent_buttons[1].invoke()
+            self.until(lambda: w.view_record is original)
+            self.assertEqual(w.sent_prompt.get("1.0", "end-1c"), question)
+            self.assertEqual(w.output.get("1.0", "end-1c"), answer)
+            self.assertEqual(w.sent_model.cget("text"), model)
+            self.assertEqual(w.sent_reason.cget("text"), reason)
+            self.assertEqual(str(w.sent_prompt.cget("state")), "disabled")
+            self.assertEqual(str(w.output.cget("state")), "disabled")
+            w.nav["route"].invoke()
+            self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(len(w.history), 2)
+
+    def test_routing_options_and_unsent_draft_survive_page_and_language_changes(self):
+        from ui import DOMAINS
+
+        w = self.window
+        draft = "Keep this unsent draft.\n保留这一行。"
+        self.task(draft)
+        self.assertFalse(w.fields.winfo_ismapped())
+        w.advanced_button.invoke()
+        self.assert_in_view(w.domain_combo)
+        self.assert_in_view(w.target_combo)
+        w.domain_combo.current(DOMAINS.index("写作"))
+        w.domain_combo.event_generate("<<ComboboxSelected>>")
+        self.select_target("cli")
+        w.nav["quotas"].invoke()
+        w.language_button.invoke()
+        self.assertEqual(w.language, "zh")
+        w.nav["route"].invoke()
+        self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
+        self.assertEqual(w.domain_combo.get(), "写作")
+        self.assertEqual(w.chosen_id, "cli")
+        self.assertIn("Test CLI", w.choice_name.cget("text"))
+        w.language_button.invoke()
+        self.assertEqual(w.domain_combo.get(), "Writing")
+        self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
+        self.assertEqual(self.api.calls, [])
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        w.edit_record.invoke()
+        self.select_target("desktop")
+        w.nav["quotas"].invoke()
+        w.nav["route"].invoke()
+        self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
+        self.assertEqual(w.domain_combo.get(), "Writing")
+        self.assertEqual(w.chosen_id, "desktop")
+        self.assertEqual(self.api.calls, [("run", "cli")])
+
+    def test_background_completion_keeps_the_selected_recent_task_on_screen(self):
+        w = self.window
+        self.task("First Python task")
+        w.run_button.invoke()
+        self.until(lambda: w.running is None)
+        original = w.last_record
+        entered, release = threading.Event(), threading.Event()
+
+        def wait_for_result(_endpoint, _prompt, _cancel):
+            entered.set()
+            if not release.wait(8):
+                raise TimeoutError("Fixture signal missing")
+            return "Second result"
+
+        with patch.object(self.api, "run", side_effect=wait_for_result) as run:
+            self.task("Second Python task")
+            w.run_button.invoke()
+            try:
+                self.until(entered.is_set)
+                active = w.running
+                w.recent_buttons[1].invoke()
+                self.until(lambda: w.view_record is original)
+                self.assertEqual(w.output.get("1.0", "end-1c"), "Fixture answer")
+            finally:
+                release.set()
+            self.until(lambda: w.running is None)
+            self.assertIs(w.view_record, original)
+            self.assertEqual(w.output.get("1.0", "end-1c"), "Fixture answer")
+            w.recent_buttons[0].invoke()
+            self.until(lambda: w.view_record is active)
+            self.assertEqual(w.output.get("1.0", "end-1c"), "Second result")
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(len(w.history), 2)
 
     def test_quota_edit_filter_and_small_layout(self):
         w = self.window
@@ -145,6 +303,7 @@ class DesktopTests(unittest.TestCase):
             self.until(lambda: w.running is None)
             copy.assert_called_once_with("写一封邮件")
         self.assertEqual(w.last_record.state, "等待手动发送")
+        self.assertIn("Endpoint default model", w.sent_model.cget("text"))
         self.assertEqual(self.api.calls, [("run", "cli"), ("run", "cli"), ("open", "desktop")])
         w.nav["history"].invoke()
         self.assertEqual(len(w.hist_tree.get_children()), 3)
@@ -167,7 +326,9 @@ class DesktopTests(unittest.TestCase):
         w = self.window
         endpoint_id = "antigravity-cli:fixture"
         session_id = "01234567-89ab-4def-8123-0123456789ab"
-        self.entries.append(Endpoint(endpoint_id, "Fixture AG", "Google", "CLI", available=True, can_execute=True))
+        name = "Claude Opus 5.5 (Medium) · Antigravity"
+        self.entries.append(Endpoint(endpoint_id, name, "Google", "CLI", available=True,
+                                     can_execute=True, model="fixture-opaque-id"))
         w.refresh()
         self.until(lambda: not w.refreshing)
         self.select_target(endpoint_id)
@@ -180,8 +341,9 @@ class DesktopTests(unittest.TestCase):
             w.run_button.invoke()
             self.until(lambda: w.running is None)
             self.assertEqual(w.last_record.state, "失败")
+            self.assertEqual(w.sent_model.cget("text"), name)
             self.assertEqual(w.resume_output.cget("text"), "Resume Antigravity session")
-            self.assertEqual(w.resume_output.winfo_manager(), "pack")
+            self.assertTrue(w.resume_output.winfo_manager())
             self.assertEqual(w.output.get("1.0", "end-1c"), "The provider returned an error.\n未知")
             resume.assert_not_called()
             w.resume_output.invoke()
@@ -190,9 +352,22 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
             self.assertEqual(len(w.history), 1)
 
+            w.edit_record.invoke()
+            self.until(lambda: w.prompt.winfo_ismapped())
+            self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
             w.run_button.invoke()
             self.until(lambda: w.running is None)
             self.assertFalse(w.resume_output.winfo_manager())
+            w.recent_buttons[1].invoke()
+            self.until(lambda: w.view_record is w.history[0])
+            self.assertTrue(w.resume_output.winfo_ismapped())
+            resume.assert_called_once_with(endpoint_id, session_id)
+            w.resume_output.invoke()
+            self.assertEqual(resume.call_args.args, (endpoint_id, session_id))
+            self.assertEqual(resume.call_count, 2)
+            w.recent_buttons[0].invoke()
+            self.until(lambda: w.view_record is w.history[1])
+            self.assertFalse(w.resume_output.winfo_ismapped())
             w.nav["history"].invoke()
             self.assertFalse(w.resume_history.winfo_manager())
             w.hist_tree.selection_set("0")
@@ -262,7 +437,7 @@ class DesktopTests(unittest.TestCase):
 
         w = self.window
         self.assertEqual(self.root.title(), "ModelRelay · AI Model Router")
-        self.assertEqual(w.heading.cget("text"), "Routing workspace")
+        self.assertEqual(w.heading.cget("text"), "New task")
         self.task("未知")
         self.select_target("cli")
         w.domain_combo.current(DOMAINS.index("写作"))

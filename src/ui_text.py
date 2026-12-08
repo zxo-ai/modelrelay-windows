@@ -1,6 +1,11 @@
 """English captions and message templates for the native desktop window."""
 
 ENGLISH = {
+    "有什么任务要处理？": "What would you like to work on?",
+    "输入任务…": "Describe a task…",
+    "最近任务": "Recent tasks", "发送": "Send", "路由选项": "Routing options",
+    "推荐模型": "Recommended model", "所选模型": "Selected model", "入口默认模型": "Endpoint default model",
+    "选择原因": "Why this model", "你": "You", "返回任务": "Back to task",
     "ModelRelay · AI 模型路由": "ModelRelay · AI Model Router",
     "路由工作台": "Routing workspace",
     "额度与入口": "Quotas & endpoints",

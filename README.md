@@ -4,24 +4,26 @@ English · [简体中文](README.zh-CN.md)
 
 ModelRelay is a Windows desktop app that helps you choose which AI tool to use for a task. Enter a prompt to see the recommended model, its available quota and the reason for the recommendation. You decide when to send the task.
 
+![New task in ModelRelay for Windows](docs/workspace.png)
+
 ## Install
 
-Download `ModelRelay-1.1.1-Windows-x64.msi` from [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases/latest). Run the installer, then open **ZXO ModelRelay** from the desktop or Start menu. It installs for the current user on Windows 10 or 11 x64 and includes Python and Tk. You can uninstall it from Windows Settings.
+Download `ModelRelay-1.2.0-Windows-x64.msi` from [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases/latest). Run the installer, then open **ZXO ModelRelay** from the desktop or Start menu. It installs for the current user on Windows 10 or 11 x64 and includes Python and Tk. You can uninstall it from Windows Settings.
 
-The interface opens in English. Click **简体中文** next to **Refresh** in the upper right to switch to Chinese. Click **English** there to switch back. ModelRelay remembers your choice on the next launch and keeps existing quota and routing preferences.
+The interface opens in English on first launch. Use the language control at the bottom of the sidebar to switch between **English** and **简体中文**. ModelRelay remembers your choice and keeps existing quota and routing preferences.
 
 The release includes a SHA-256 checksum. The MSI is unsigned. The bundled Python executables retain their Python Software Foundation signatures.
 
 ```powershell
-Get-FileHash .\ModelRelay-1.1.1-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\ModelRelay-1.2.0-Windows-x64.msi -Algorithm SHA256
 ```
 
 ## Use the router
 
-1. Enter a task. Let ModelRelay detect the task type, or select a domain such as coding, reasoning, writing, research or long documents.
-2. Review the recommended model and quota. You can also pick an available endpoint yourself.
-3. For supported CLIs, run the task to see its response in the app. You can cancel an active task. For desktop and web endpoints, ModelRelay copies the prompt and opens the selected tool so you can paste it and send it there.
-4. Open the quota view to inspect the source, observation time, usage windows and reset times. When a provider has no verified balance, you can record a percentage with an expiry time or edit the task domains for that endpoint.
+1. Open **New task** and start typing. The composer has keyboard focus. As you type, it shows the recommended model and the reason. **Routing options** lets you choose a task type or a specific endpoint.
+2. Click **Send** or press **Ctrl+Enter**. The task shows the selected model and its routing reason while a supported CLI runs, then displays the response. You can cancel an active task. For desktop and web endpoints, choose **Copy & open**, then paste and send the task in that tool.
+3. Select an item under **Recent tasks** to read the original prompt, model, reason and response. **New task** brings you back to the composer.
+4. Open **Quotas** to inspect sources, usage windows and reset times. When a provider has no verified balance, you can record a percentage with an expiry time or edit the strengths of that endpoint.
 
 The task history belongs to the current window. Changing the interface language preserves the original prompt and model response.
 
