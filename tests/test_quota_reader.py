@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 from models import Endpoint
 from quota_reader import QuotaUnavailable, parse_quota, read
+from quota_text import translate
 
 
 NOW = datetime(2030, 1, 1, 12, tzinfo=UTC)
@@ -209,6 +210,52 @@ class QuotaTests(unittest.TestCase):
         with self.assertRaises(QuotaUnavailable):
             parse_quota("gemini-desktop", data, NOW)
 
+    def test_gemini_english_panel_matches_chinese_readings_and_clock(self):
+        from quota_reader import _PanelClock
+        state = _PanelClock()
+        local = datetime(2030, 1, 1, 10, 30).astimezone(UTC)
+        report = {"age": "Updated 2 minutes ago", "rows": ["Current usage14% usedResets at 12:05 PM",
+                  "Weekly limitResets Jan 3 at 12:15 AM 35% used"], "instance": [1, 2, 3]}
+        first = parse_quota("gemini-desktop", report, local, panel_clock=state)
+        self.assertEqual(first.observed_utc, local - timedelta(minutes=3))
+        self.assertEqual(first.remaining_percent, 65)
+        self.assertEqual(first.reset_utc, datetime(2030, 1, 3, 0, 15).astimezone(UTC))
+        self.assertIn("01-01 12:05", first.detail)
+        report.update(age="2 分钟前更新", rows=["每周限额重置时间：1月3日0:15已使用 35%", "当前用量已使用 14%重置时间：12:05"])
+        duplicate = parse_quota("gemini-desktop", report, local + timedelta(minutes=1), panel_clock=state)
+        self.assertEqual(duplicate.observed_utc, first.observed_utc)
+
+    def test_gemini_english_date_formats_relative_ages_and_expiry(self):
+        local = datetime(2029, 12, 31, 10, 0).astimezone(UTC)
+        for weekly in ("Weekly limit35% usedResets January 3 at 7:15 PM",
+                       "Weekly limitResets 3 Jan at 19:1535% used",
+                       "Weekly limitResets Jan 3, 7:15\u202fPM35% used"):
+            with self.subTest(weekly=weekly):
+                report = {"age": "Last updated a minute ago", "rows": ["Current usage Resets at 3:40 PM14% used", weekly]}
+                q = parse_quota("gemini-desktop", report, local)
+                self.assertEqual(q.remaining_percent, 65)
+                self.assertEqual(q.observed_utc, local - timedelta(minutes=2))
+                self.assertEqual(q.reset_utc, datetime(2030, 1, 3, 19, 15).astimezone(UTC))
+        for label, age in (("Updated just now", 60), ("Updated 3 secs ago", 4), ("Last updated an hour ago", 7200)):
+            report["age"] = label
+            q = parse_quota("gemini-desktop", report, local)
+            self.assertEqual(q.observed_utc, local - timedelta(seconds=age))
+            self.assertEqual(q.remaining_percent, 65 if age < 900 else None)
+
+    def test_english_panel_rejects_missing_ambiguous_rows_and_malformed_reset(self):
+        valid = "Current usage 15% used Resets at 5:40 PM"
+        for invalid in ("Weekly limit 1% used", "Weekly limit Resets Jan 4 at 6:00 PM", valid,
+                        "Weekly limit 5% used Resets Jan 4 at 15:00 PM",
+                        "Weekly limit 5% used Resets 01/04 at 6:00 PM",
+                        "Weekly limit 5% used Resets Jan 4 at 6:40 PM PST"):
+            with self.subTest(invalid=invalid), self.assertRaises(QuotaUnavailable):
+                parse_quota("gemini-desktop", {"age": "Updated just now", "rows": [valid, invalid]}, NOW)
+        report = {"age": "Updated 2 minutes ago", "rows": [valid, "Weekly limit 35% used Resets Feb 31 at 4:15 PM"]}
+        self.assertIsNone(parse_quota("gemini-desktop", report, NOW).remaining_percent)
+        report["age"] = "Not updated 2 minutes ago"
+        with self.assertRaises(QuotaUnavailable):
+            parse_quota("gemini-desktop", report, NOW)
+
     def test_gemini_frozen_relative_age_cannot_extend_snapshot_lifetime(self):
         from quota_reader import _PanelClock
         state = _PanelClock()
@@ -317,6 +364,73 @@ class QuotaTests(unittest.TestCase):
             r.refresh()
             self.assertTrue(choice("two").eligible)
             self.assertIsNone(choice("two").quota.remaining_percent)
+
+
+class EnglishQuotaTests(unittest.TestCase):
+    def test_codex_credit_amount_window_units_and_reset(self):
+        q = codex(primary=used(3, 10080, NEXT), secondary=used(0, 60), credits={"balance": "61413.4"})
+        reset = NEXT.astimezone().strftime("%m-%d %H:%M")
+        self.assertEqual(translate(q.detail), f"Account credits: 61,413.4\n7 days  97% remaining · Resets {reset}\n"
+                                             "1 hour  100% remaining")
+        self.assertEqual(translate(codex(primary=used(None, 1)).detail), "1 minute  Quota unknown")
+        self.assertEqual(translate(codex(primary=used(100, 5, NOW)).detail),
+                         "5 minutes  Awaiting a reading after the reset")
+
+    def test_claude_windows_keep_model_and_unknown_scope(self):
+        text = "Current session: 14% used\nCurrent week (all models): 58% used\nCurrent week (Fable): 88% used"
+        known = translate(claude(text, "claude-opus-5-5[1m]").detail).splitlines()
+        self.assertEqual(known, [
+            "The CLI is using claude-opus-5-5[1m]. Routing uses the quota windows for this model.",
+            "Current session  86% remaining", "Weekly limit for all models  42% remaining",
+            "Fable weekly limit  12% remaining"])
+        unknown = translate(claude(text).detail)
+        self.assertIn("The CLI did not confirm the current model.", unknown)
+        self.assertIn("The overall percentage is unavailable.", unknown)
+
+    def test_antigravity_preserves_catalog_names_and_small_nonzero_quota(self):
+        group = "Claude and GPT models"
+        model = "Claude Opus 5.5 (Medium)"
+        data = agy(agy_group(group, .00005, NEXT, model), agy_group("Gemini Models", 0))
+        q = parse_quota("antigravity-cli", data, NOW, model)
+        self.assertIn(f"{model} shares the quota for {group}.", translate(q.detail))
+        self.assertIn("Claude and GPT models / weekly  <0.1% remaining", translate(q.detail))
+        self.assertIn("Some model groups have no quota left.", translate(parse_quota("antigravity-cli", data, NOW).detail))
+        self.assertEqual(translate("新组 / 原窗口  剩余 >99.9%"), "新组 / 原窗口  >99.9% remaining")
+
+    def test_grok_money_hermes_provider_balance_and_raw_labels(self):
+        q = parse_quota("grok-cli", {"config": {"prepaidBalance": {}, "creditUsagePercent": 74,
+                        "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"}}}, NOW)
+        self.assertEqual(translate(q.detail), "Prepaid balance: USD 0.00\nWeekly limit  26% remaining")
+        report = {"provider": "openrouter", "fetched_at": NOW.isoformat(),
+                  "details": ["Credits balance: $23.50", "Credits balance: unlimited"]}
+        self.assertEqual(translate(parse_quota("hermes-cli", report, NOW).detail),
+                         "Current provider: openrouter · Account balance: $23.50 · Account balance: unlimited"
+                         " · The provider did not report a remaining percentage.")
+        report["windows"] = [{"label": "API key quota", "used_percent": 100}]
+        self.assertIn("API key quota  0% remaining", translate(parse_quota("hermes-cli", report, NOW).detail))
+
+    def test_stale_gemini_relative_age_and_sources(self):
+        report = {"age": "21 分钟前更新", "rows": ["当前用量已使用 1%重置时间：23:59",
+                  "每周限额重置时间：1月3日17:40已使用 1%"]}
+        q = parse_quota("gemini-desktop", report, NOW)
+        english = translate(q.detail)
+        self.assertEqual(translate(q.source), "Gemini desktop · Official usage limits panel")
+        self.assertIn("This reading has expired.", english)
+        self.assertIn("The panel reports an update 21 minutes ago.", english)
+        self.assertIn("Current usage  ", english)
+        self.assertIn("Weekly limit  99% remaining", english)
+        self.assertEqual(translate("面板显示刚刚更新。"), "The panel reports an update just now.")
+        for raw, units in (("1 秒", "1 second"), ("2小时", "2 hours"), ("1天", "1 day")):
+            self.assertEqual(translate("面板显示" + raw + "前更新。"), f"The panel reports an update {units} ago.")
+
+    def test_provenance_diagnostics_and_unrecognized_lines_are_preserved(self):
+        summary = "本次刷新未取得新读数，沿用上次核实的零额度。\r\n额度查询超时，可稍后刷新。\r\nProvider ID v2\r\n"
+        self.assertEqual(translate(summary),
+                         "No new reading was available. The last verified zero still applies.\r\n"
+                         "The quota request timed out. Refresh to try again.\r\nProvider ID v2\r\n")
+        self.assertEqual(translate("手工记录"), "Manual entry")
+        for free_text in ("Original model reply", "原样保留我这句请求", "Prompt\r\n模型回答", "Codex · account/rateLimits/read"):
+            self.assertIsNone(translate(free_text))
 
 
 if __name__ == "__main__":
