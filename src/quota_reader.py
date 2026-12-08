@@ -396,18 +396,28 @@ $root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindo
 $sub = [System.Windows.Automation.TreeScope]::Subtree
 $type = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
 $name = [System.Windows.Automation.AutomationElement]::NameProperty
-function Named($s) { New-Object System.Windows.Automation.PropertyCondition($name, $s) }
+function Named($s) { New-Object System.Windows.Automation.PropertyCondition($name, $s, [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase) }
 function Kind($c) { New-Object System.Windows.Automation.PropertyCondition($type, $c) }
-$title = $root.FindAll($sub, (Named '用量限额'))
+$title = @($root.FindAll($sub, (Named '用量限额'))) + @($root.FindAll($sub, (Named 'Usage limits')))
 if ($title.Count -ne 1 -or $title[0].Current.ControlType -ne [System.Windows.Automation.ControlType]::Text) { return }
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $heading = $walker.GetParent($title[0])
 $panel = $walker.GetParent($heading)
 if ($null -eq $panel -or $panel.Current.ClassName -notmatch '(?:^|\s)route-island-host(?:\s|$)') { return }
-$list = $panel.FindFirst($sub, (Named '用量周期'))
-if ($null -eq $list -or $list.Current.ControlType -ne [System.Windows.Automation.ControlType]::List) { return }
-$rows = @($list.FindAll([System.Windows.Automation.TreeScope]::Children, (Kind ([System.Windows.Automation.ControlType]::ListItem))) | ForEach-Object { $_.Current.Name })
-$age = @($heading.FindAll($sub, (Kind ([System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match '^(刚刚更新|\d+\s*(秒|分钟|小时|天)前更新)$' })
+$lists = @($panel.FindAll($sub, (Kind ([System.Windows.Automation.ControlType]::List))))
+$rows = @()
+foreach ($list in $lists) {
+    if ($title[0].Current.Name -eq '用量限额' -and $list.Current.Name -ne '用量周期') { continue }
+    $items = @($list.FindAll([System.Windows.Automation.TreeScope]::Children, (Kind ([System.Windows.Automation.ControlType]::ListItem))) | ForEach-Object { $_.Current.Name })
+    if ($items.Count -ne 2) { continue }
+    $current = @($items | Where-Object { $_ -match '^(当前用量|Current usage)' })
+    $weekly = @($items | Where-Object { $_ -match '^(每周限额|Weekly limit)' })
+    if ($current.Count -eq 1 -and $weekly.Count -eq 1) {
+        if ($rows.Count -ne 0) { return }
+        $rows = $items
+    }
+}
+$age = @($heading.FindAll($sub, (Kind ([System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match '^(刚刚更新|\d+\s*(秒|分钟|小时|天)前更新|(?:last\s+)?updated\s+.{1,60})$' })
 if ($age.Count -eq 1 -and $rows.Count -eq 2) {
     $instance = @($app.Id, $app.MainWindowHandle.ToInt64(), $app.StartTime.ToUniversalTime().Ticks)
     [pscustomobject]@{age = $age[0]; rows = $rows; instance = $instance} | ConvertTo-Json -Compress
@@ -437,6 +447,96 @@ def _gemini_reset(text, observed):
         return nearest.astimezone(UTC)
     except (ValueError, OverflowError, OSError):
         return None
+
+
+_AGE_UNITS = {"秒": 1, "分钟": 60, "小时": 3600, "天": 86400}
+_EN_AGE_UNITS = {"second": "秒", "sec": "秒", "minute": "分钟", "min": "分钟",
+                 "hour": "小时", "hr": "小时", "day": "天"}
+_MONTH_WORDS = "january february march april may june july august september october november december".split()
+_EN_MONTH = {label: index for index, full in enumerate(_MONTH_WORDS, 1) for label in (full, full[:3])}
+_EN_MONTH["sept"] = 9
+_PANEL_PERCENT = r"([0-9]+(?:\.[0-9]+)?)"
+_EN_USED = re.compile(_PANEL_PERCENT + r"%\s*used", re.I)
+_EN_LABELS = {"current usage": "当前用量", "weekly limit": "每周限额"}
+_EN_DATE = re.compile(r"(?:([a-z]{3,9})\.?\s+(\d{1,2})|(\d{1,2})\s+([a-z]{3,9})\.?)"
+                      r"(?:,\s*(?:at\s+)?|\s+(?:at\s+)?)", re.I)
+
+
+def _gemini_age(age):
+    """Return a conservative age interval plus a language-neutral internal label."""
+    if not isinstance(age, str):
+        raise QuotaUnavailable("Gemini 面板未提供可核实的更新时间。")
+    english = re.fullmatch(r"(?:last\s+)?updated\s+(.+)", age.strip(), re.I)
+    if age == "刚刚更新" or (english and english[1].casefold() == "just now"):
+        return 0, 60, "刚刚更新"
+    if english:
+        match = re.fullmatch(r"(\d{1,4}|an?)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\s+ago",
+                             english[1], re.I)
+        if match:
+            amount = int(match[1]) if match[1].isdigit() else 1
+            unit = _EN_AGE_UNITS[match[2].lower().removesuffix("s")]
+    else:
+        match = re.fullmatch(r"(\d{1,4})\s*(秒|分钟|小时|天)前更新", age)
+        if match:
+            amount, unit = int(match[1]), match[2]
+    if not match:
+        raise QuotaUnavailable("Gemini 面板未提供可核实的更新时间。")
+    seconds = _AGE_UNITS[unit]
+    return amount * seconds, (amount + 1) * seconds, f"{amount} {unit}前更新"
+
+
+def _english_panel_reset(value):
+    """Normalize the displayed local date/time without guessing a missing date or year."""
+    value = value.strip()
+    date = _EN_DATE.match(value)
+    prefix = ""
+    if date:
+        month = _EN_MONTH.get((date[1] or date[4]).lower())
+        if month is None:
+            return None
+        day = int(date[2] or date[3])
+        prefix = f"{month}月{day}日"
+        value = value[date.end():]
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\.?)?", value, re.I)
+    if not match:
+        return None
+    hour, minute = int(match[1]), int(match[2])
+    if match[3]:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if match[3].lower() == "p" else 0)
+    if hour > 23 or minute > 59:
+        return None
+    return f"{prefix}{hour}:{minute:02}"
+
+
+def _gemini_row(row):
+    if not isinstance(row, str) or len(row) > 150:
+        return None
+    for label in _EN_LABELS.values():
+        if row.startswith(label):
+            used = re.search(r"已使用\s*" + _PANEL_PERCENT + "%", row)
+            reset = re.search(r"重置时间[：:]\s*((?:\d{1,2}月\d{1,2}日)?\s*\d{1,2}:\d{2})", row)
+            return (label, _percent(used[1]), reset[1].strip()) if used and reset else None
+    label = re.match(r"(current usage|weekly limit)", row, re.I)
+    if not label:
+        return None
+    # UI Automation can concatenate sibling text without spaces. Remove exactly
+    # one percentage and parse the entire remaining reset, in either field order.
+    body = row[label.end():].strip()
+    used = _EN_USED.match(body)
+    if used:
+        reset_text = body[used.end():]
+    else:
+        # Match the reset clock first to disambiguate "17:401% used".
+        split = re.fullmatch(r"(.+?\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?)\s*(" + _EN_USED.pattern + r")", body, re.I)
+        if not split:
+            return None
+        reset_text = split[1]
+        used = _EN_USED.fullmatch(split[2])
+    reset = re.fullmatch(r"\s*resets(?:\s+at)?\s*:?\s*(.+)", reset_text, re.I)
+    value = _english_panel_reset(reset[1]) if reset else None
+    return (_EN_LABELS[label[1].lower()], _percent(used[1]), value) if value else None
 
 
 class _PanelClock:
@@ -473,35 +573,18 @@ _GEMINI_CLOCK = _PanelClock()
 
 
 def _gemini_desktop(data, now, panel_clock=None):
-    age = data.get("age")
-    if age == "刚刚更新":
-        lower, upper = 0, 60
-    else:
-        m = re.fullmatch(r"(\d{1,4})\s*(秒|分钟|小时|天)前更新", str(age))
-        if not m:
-            raise QuotaUnavailable("Gemini 面板未提供可核实的更新时间。")
-        unit = {"秒": 1, "分钟": 60, "小时": 3600, "天": 86400}[m[2]]
-        lower, upper = int(m[1]) * unit, (int(m[1]) + 1) * unit
-    values = []
-    labels = set()
-    for row in _items(data.get("rows")):
-        if not isinstance(row, str) or len(row) > 150:
-            continue
-        name = next((n for n in ("当前用量", "每周限额") if row.startswith(n)), None)
-        if name is None or name in labels:
-            continue
-        used = re.search(r"已使用\s*([0-9]+(?:\.[0-9]+)?)%", row)
-        reset = re.search(r"重置时间[：:]\s*((?:\d{1,2}月\d{1,2}日)?\s*\d{1,2}:\d{2})", row)
-        if used and reset:
-            labels.add(name)
-            values.append((name, _percent(used[1]), reset[1].strip()))
-    if len(labels) != 2:
+    lower, upper, age = _gemini_age(data.get("age"))
+    values = [value for row in _items(data.get("rows")) if (value := _gemini_row(row))]
+    if len(values) != 2 or len({name for name, used, reset in values}) != 2:
         raise QuotaUnavailable("Gemini 桌面面板未同时显示当前用量和每周限额。")
     # Use the oldest end of the displayed interval. Only the product's active
     # reader can also compare consecutive observations of the same signed window.
     reported = now - timedelta(seconds=upper)
     observed = panel_clock.observe(data.get("instance"), values, lower, upper, now) if panel_clock else reported
-    windows = [_used(name, used, _gemini_reset(reset, observed or reported)) for name, used, reset in values]
+    windows = []
+    for name, used, reset in values:
+        deadline = _gemini_reset(reset, observed or reported)
+        windows.append(_used(name, used if deadline is not None else None, deadline))
     quota = _summarize(SOURCES["gemini-desktop"], windows, observed or reported, now, "面板显示" + age + "。",
                        max_age=timedelta(minutes=15))
     if observed is None:
@@ -608,7 +691,7 @@ def _fetch(endpoint):
                 raise ValueError
             return json.loads(text)
         except (RuntimeError, ValueError):
-            raise QuotaUnavailable("请打开 Gemini 桌面中文设置中的“用量限额”页，再刷新。") from None
+            raise QuotaUnavailable("请打开 Gemini 桌面设置中的“用量限额”页，再刷新。") from None
     if endpoint.id in ("codex-cli", "grok-cli"):
         options = {"shell": False, "cwd": workdir, "env": env, "stderr": subprocess.DEVNULL,
                    "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}

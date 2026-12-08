@@ -398,13 +398,25 @@ class _ProviderFailure(RuntimeError):
     """A recognized vendor failure envelope, distinct from malformed or incomplete output."""
 
 
+class TruncatedResponse(str):
+    """Keep the response body opaque while allowing its truncation notice to be localized."""
+
+    notice = "[响应超长，已截断]"
+
+    def __new__(cls, body):
+        return super().__new__(cls, body + "\n" + cls.notice)
+
+    def display(self, translate):
+        return self[:-len(self.notice)] + translate(self.notice)
+
+
 def _diagnostic(text, prompt=""):
     """Keep the cause compact and omit a request echoed by the CLI."""
     # Only compare the head and tail we might actually show. Verbose CLI failures can be several MiB.
     chunks = [text[:2048], text[-1024:]] if len(text) > 3072 else [text]
     chunks = [_ANSI.sub("", chunk).replace("\r\n", "\n").strip() for chunk in chunks]
     normalized = prompt.replace("\r\n", "\n").strip()
-    marker = "[任务已省略]"
+    marker = "[…]"
     if normalized:
         for ascii_mode in (None, False, True):
             def encode(value):
@@ -553,7 +565,7 @@ def run(endpoint: Endpoint, prompt: str, cancel: threading.Event) -> str:
         try:
             return parse(text) if parse else text
         except _ProviderFailure as reason:
-            raise RuntimeError(_diagnostic(str(reason), prompt)) from None
+            raise RuntimeError("供应商返回错误。\n" + _diagnostic(str(reason), prompt)) from None
     finally:
         # Third-party processes may create files. Never recurse through their output or links.
         with contextlib.suppress(OSError):
@@ -680,15 +692,14 @@ def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=Fals
                     diagnostic = str(reason)
                 except RuntimeError as malformed:
                     if not diagnostic:
-                        diagnostic = str(malformed)
+                        # This branch contains an application-generated parser message, not provider text.
+                        raise RuntimeError(f"CLI 退出码 {process.returncode} · {malformed}") from None
             elif not parse and not diagnostic:
                 diagnostic = text
             raise RuntimeError(f"CLI 退出码 {process.returncode}\n{_diagnostic(diagnostic, prompt)}".strip())
         if not text:
             raise RuntimeError(("CLI 已退出，未返回文本。\n" + _diagnostic(detail, prompt)).strip())
-        if clipped:
-            text += "\n[响应超长，已截断]"
-        return text
+        return TruncatedResponse(text) if clipped else text
     finally:
         if job.handle:
             job.close()

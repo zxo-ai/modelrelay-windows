@@ -11,9 +11,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import ttk
+from weakref import WeakKeyDictionary
 
 import domain
 import providers
+from i18n import tr
 from models import percent_text
 from router import Router
 
@@ -27,6 +29,9 @@ ACCENT = "#006c5e"
 LEAF = "#e9f4ec"
 RAIL = "#163730"
 ACTIVE = "#2a5649"
+DOMAINS = ("自动识别", *domain.KEYS)
+CHANNELS = ("全部渠道", "CLI", "桌面", "网页")
+VALIDITY_HOURS = (1, 5, 24, 72)
 
 CLAUDE_USAGE = (
     "查看 Claude 订阅用量", "https://claude.ai/settings/usage",
@@ -63,12 +68,6 @@ def _known(quota):
 
 def _join(*parts):
     return "  ·  ".join(str(part) for part in parts if part)
-
-
-def _entry_label(entry):
-    if entry.name.casefold().endswith(entry.channel.casefold()):
-        return entry.name
-    return _join(entry.name, entry.channel)
 
 
 def _work_area(root):
@@ -141,6 +140,10 @@ class Window:
     def __init__(self, root, router=None, provider_api=providers):
         self.root = root
         self.router = Router() if router is None else router
+        self.language = self.router.language
+        self._captions = WeakKeyDictionary()
+        self._combos = []
+        self._trees = []
         self.api = provider_api
         self.events = queue.Queue()
         self.ready = self.refreshing = self.closing = False
@@ -178,8 +181,68 @@ class Window:
     def px(self, n):
         return max(1, int(round(n * self.scale))) if n else 0
 
+    def t(self, text):
+        return tr(text, self.language)
+
+    def _caption(self, widget, key, **values):
+        self._captions[widget] = key, values
+        text = self.t(key)
+        if values:
+            translated = {k: self.t(v) if k in ("detail", "name") else v for k, v in values.items()}
+            text = text.format(**translated)
+        widget.configure(text=text)
+        return widget
+
+    def _entry_label(self, entry):
+        name, channel = self.t(entry.name), self.t(entry.channel)
+        return name if name.casefold().endswith(channel.casefold()) else _join(name, channel)
+
+    def change_language(self, language):
+        if language == self.language:
+            return
+        try:
+            self.router.set_language(language)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._message("无法保存语言设置。{detail}", detail=str(exc))
+            return
+        self.language = language
+        self.root.title(self.t("ModelRelay · AI 模型路由"))
+        text_marks = [(box, str(box.index("insert")), tuple(map(str, box.tag_ranges("sel"))))
+                      for box in (self.hist_text, self.output)]
+        scrolls = [(w, w.yview()[0]) for w in (self.route_pane.canvas, self.detail_pane.canvas,
+                   self.hist_tree, self.entries, self.hist_text, self.output) if w.winfo_ismapped()]
+        for widget, (key, values) in list(self._captions.items()):
+            if widget.winfo_exists():
+                self._caption(widget, key, **values)
+        for combo, keys in self._combos:
+            index = max(0, combo.current())
+            combo.configure(values=tuple(self.t(key) for key in keys))
+            combo.current(index)
+        for tree, headings in self._trees:
+            for col, key in headings:
+                tree.heading(col, text=self.t(key))
+        self.language_button.configure(text="简体中文" if language == "en" else "English")
+        self._layout()
+        if self.ready:
+            self._targets()
+            self._refresh_reading_views()
+        else:
+            self.target_combo.configure(values=(self.t("自动推荐入口"),))
+            self.target_combo.current(0)
+        if self.last_record:
+            self._output(self.last_record)
+        if self.history:
+            self._update_history()
+        for box, insertion, selection in text_marks:
+            box.mark_set("insert", insertion)
+            if selection:
+                box.tag_add("sel", *selection)
+        self.root.update_idletasks()
+        for widget, position in scrolls:
+            widget.yview_moveto(position)
+
     def _setup_root(self):
-        self.root.title("ModelRelay · AI 模型路由")
+        self.root.title(self.t("ModelRelay · AI 模型路由"))
         self.root.configure(bg=PAPER)
         left, top, sw, sh, chrome_w, chrome_h = _work_area(self.root)
         available_w = max(1, sw - chrome_w)
@@ -252,11 +315,12 @@ class Window:
             widget.configure(wraplength=self.px(250))
             widget.bind("<Configure>", lambda e: widget.configure(wraplength=max(20, e.width - 2))
                         if int(float(widget.cget("wraplength"))) != max(20, e.width - 2) else None)
-        return widget
+        return self._caption(widget, text)
 
     def btn(self, parent, text, command, primary=False):
-        return ttk.Button(parent, text=text, command=command, width=-1, style="Primary.TButton" if primary else "TButton",
-                          cursor="hand2", takefocus=True)
+        button = ttk.Button(parent, command=command, width=-1, style="Primary.TButton" if primary else "TButton",
+                            cursor="hand2", takefocus=True)
+        return self._caption(button, text)
 
     def frame(self, parent, bg=None, **kwargs):
         return tk.Frame(parent, bg=bg or parent.cget("bg"), bd=0, **kwargs)
@@ -265,9 +329,13 @@ class Window:
         return tk.Frame(parent, bg=bg, highlightbackground=border, highlightthickness=self.px(1),
                         padx=self.px(pad), pady=self.px(pad), borderwidth=0)
 
-    def combo(self, parent, variable, values=(), width=12):
-        return ttk.Combobox(parent, textvariable=variable, values=values, state="readonly", width=width,
-                            font=self.font(10), exportselection=False)
+    def combo(self, parent, variable, values=(), width=12, fixed=True):
+        box = ttk.Combobox(parent, textvariable=variable, values=tuple(self.t(v) for v in values),
+                           state="readonly", width=width, font=self.font(10), exportselection=False)
+        box.current(values.index(variable.get()) if variable.get() in values else 0)
+        if fixed:
+            self._combos.append((box, values))
+        return box
 
     def text_box(self, parent, height, readonly=False):
         frame = tk.Frame(parent, bg=LINE, highlightthickness=self.px(1), highlightbackground=LINE,
@@ -309,6 +377,8 @@ class Window:
 
     @staticmethod
     def _set_text(box, text):
+        if box.get("1.0", "end-1c") == text:
+            return
         box.configure(state="normal")
         box.delete("1.0", "end")
         box.insert("1.0", text)
@@ -337,7 +407,7 @@ class Window:
         self.nav = {}
         nav_labels = (("route", "路由工作台"), ("quotas", "额度与入口"), ("history", "本次记录"))
         for i, (name, title) in enumerate(nav_labels, 1):
-            button = tk.Button(self.side, text=title, font=self.font(10, True), fg="#d7e7df", bg=RAIL,
+            button = tk.Button(self.side, text=self.t(title), font=self.font(10, True), fg="#d7e7df", bg=RAIL,
                                anchor="w", justify="left", padx=self.px(11), pady=self.px(8),
                                highlightthickness=1, highlightcolor="#9edebd", highlightbackground=RAIL,
                                relief="flat", bd=0, activeforeground="white", activebackground=ACTIVE,
@@ -361,7 +431,10 @@ class Window:
         self.subtitle = self.label(head, "", 9, fg=MUTED, wrap=True)
         self.subtitle.grid(row=1, column=0, sticky="ew", pady=(self.px(2), 0))
         self.refresh_button = self.btn(head, "刷新", self.refresh)
-        self.refresh_button.grid(row=0, column=1, rowspan=2, padx=(self.px(10), 0))
+        self.refresh_button.grid(row=0, column=2, rowspan=2, padx=(self.px(6), 0))
+        self.language_button = ttk.Button(head, text="简体中文" if self.language == "en" else "English", width=-1,
+                                          command=lambda: self.change_language("zh" if self.language == "en" else "en"))
+        self.language_button.grid(row=0, column=1, rowspan=2, padx=(self.px(6), 0))
         self.body = self.frame(self.main)
         self.body.grid(row=1, column=0, sticky="nsew")
         self.body.grid_columnconfigure(0, weight=1)
@@ -415,11 +488,11 @@ class Window:
         self.label(fields, "路由模式", 9, True, fg=MUTED).grid(row=0, column=1,
                                                            sticky="w", padx=(self.px(5), 0), pady=(0, self.px(3)))
         self.domain_var = tk.StringVar(self.root, "自动识别")
-        self.domain_combo = self.combo(fields, self.domain_var, ("自动识别", *domain.KEYS), 6)
+        self.domain_combo = self.combo(fields, self.domain_var, DOMAINS, 8)
         self.domain_combo.grid(row=1, column=0, sticky="ew", padx=(0, self.px(4)))
         self.domain_combo.bind("<<ComboboxSelected>>", lambda _e: self.update_route())
         self.target_var = tk.StringVar(self.root, "自动推荐入口")
-        self.target_combo = self.combo(fields, self.target_var, ("自动推荐入口",), 10)
+        self.target_combo = self.combo(fields, self.target_var, ("自动推荐入口",), 10, fixed=False)
         self.target_combo.grid(row=1, column=1, sticky="ew", padx=(self.px(5), 0))
         self.target_combo.bind("<<ComboboxSelected>>", self._target_changed)
         self.label(self.result_card, "本次路由", 10, True, fg="#356a51").pack(anchor="w")
@@ -440,7 +513,7 @@ class Window:
         line.pack(fill="x")
         self.label(line, "执行结果", 14, True).pack(side="left")
         self.copy_output = self.btn(line, "复制结果", lambda: self._copy(
-            self.last_record.result if self.last_record else "", "已复制执行结果。"))
+            self._result_text(self.last_record) if self.last_record else "", "已复制执行结果。"))
         self.copy_output.pack(side="right")
         self.copy_output.state(["disabled"])
         self.cancel_button = self.btn(line, "取消执行", self.cancel)
@@ -465,8 +538,9 @@ class Window:
         bar = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=lambda low, high: self._toggle_bar(bar, low, high))
         tree.pack(side="left", expand=True, fill="both")
+        self._trees.append((tree, tuple(zip(columns, headers))))
         for i, col in enumerate(columns):
-            tree.heading(col, text=headers[i], anchor="w")
+            tree.heading(col, text=self.t(headers[i]), anchor="w")
             tree.column(col, width=self.px(widths[i]), minwidth=self.px(
                 34 if i else 60), anchor="w", stretch=i == 0)
         return tree
@@ -483,17 +557,18 @@ class Window:
         self.search.grid(row=0, column=1, sticky="ew")
         self.search_var.trace_add("write", lambda *_args: self.update_entries())
         self.channel_var = tk.StringVar(self.root, "全部渠道")
-        self.channel_combo = self.combo(filters, self.channel_var, ("全部渠道", "CLI", "桌面", "网页"), 7)
+        self.channel_combo = self.combo(filters, self.channel_var, CHANNELS, 11)
         self.channel_combo.grid(row=0, column=2, padx=self.px(6))
         self.channel_combo.bind("<<ComboboxSelected>>", lambda _e: self.update_entries())
         self.available_var = tk.BooleanVar(self.root, False)
-        ttk.Checkbutton(filters, text="仅可用", variable=self.available_var,
-                        command=self.update_entries, style="Filter.TCheckbutton").grid(row=0, column=3)
+        filter_button = ttk.Checkbutton(filters, variable=self.available_var,
+                                        command=self.update_entries, style="Filter.TCheckbutton")
+        self._caption(filter_button, "仅可用").grid(row=0, column=3)
         self.quotas_grid = self.frame(self.quota_view)
         self.quotas_grid.grid(row=1, column=0, sticky="nsew")
         self.entries_card = self.card(self.quotas_grid, pad=4)
         self.entries = self._tree(self.entries_card, ("name", "channel", "pct"),
-                                  ("入口名称", "渠道", "剩余"), (170, 48, 65), 6)
+                                  ("入口名称", "渠道", "剩余"), (170, 68, 65), 6)
         self.entries.bind("<<TreeviewSelect>>", lambda _e: self._show_entry())
         self.detail_shell = self.card(self.quotas_grid, pad=0)
         self.detail_pane = ScrollPane(self.detail_shell, CARD)
@@ -529,8 +604,9 @@ class Window:
         self.manual_entry.pack(side="left")
         self.label(manual, "%", 9, fg=MUTED).pack(side="left", padx=self.px(4))
         self.validity_var = tk.StringVar(self.root, "有效 5 小时")
-        self.combo(manual, self.validity_var, tuple("有效 %d 小时" %
-                   h for h in (1, 5, 24, 72)), 10).pack(side="left", padx=self.px(4))
+        self.validity_combo = self.combo(manual, self.validity_var, tuple(
+            "有效 %d 小时" % h for h in VALIDITY_HOURS), 15)
+        self.validity_combo.pack(side="left", padx=self.px(4))
         actions = self.frame(self.detail_body)
         actions.pack(fill="x", pady=(self.px(6), 0))
         self.save_quota = self.btn(actions, "保存额度", lambda: self._change_quota(False))
@@ -546,7 +622,7 @@ class Window:
         for i, key in enumerate(domain.KEYS):
             var = tk.BooleanVar(self.root)
             self.strength_vars[key] = var
-            ttk.Checkbutton(self.strength_form, text=key, variable=var).grid(
+            self._caption(ttk.Checkbutton(self.strength_form, variable=var), key).grid(
                 row=i // 3, column=i % 3, sticky="w", padx=(0, self.px(4)))
         sf = self.frame(self.strength_form)
         sf.grid(row=(len(self.strength_vars) + 2) // 3, column=0,
@@ -564,7 +640,7 @@ class Window:
         self.hist_grid = self.frame(self.history_view)
         self.hist_list_card = self.card(self.hist_grid, pad=4)
         self.hist_tree = self._tree(self.hist_list_card, ("title", "time", "state"),
-                                    ("入口", "时间", "状态"), (120, 72, 101), 4)
+                                    ("入口", "时间", "状态"), (120, 72, 140), 4)
         self.hist_tree.bind("<<TreeviewSelect>>", lambda _e: self._show_record())
         self.hist_detail_card = self.card(self.hist_grid, pad=12)
         self.hist_detail_card.grid_columnconfigure(0, weight=1)
@@ -579,7 +655,7 @@ class Window:
         buttons.grid(row=3, column=0, sticky="ew", pady=(self.px(7), 0))
         self.btn(buttons, "重新编辑任务", self._reuse).pack(side="left")
         self.copy_history = self.btn(buttons, "复制结果", lambda: self._copy(
-            self._selected_record().result if self._selected_record() else "", "已复制记录中的结果。"))
+            self._result_text(self._selected_record()) if self._selected_record() else "", "已复制记录中的结果。"))
         self.copy_history.pack(side="left", padx=self.px(5))
 
     def _queue_layout(self, event):
@@ -608,7 +684,7 @@ class Window:
             self.brand_name.pack(side="left", padx=(self.px(7), 0))
             self.side_footer.grid()
         for name, short, full in (("route", "路由", "路由工作台"), ("quotas", "额度", "额度与入口"), ("history", "记录", "本次记录")):
-            self.nav[name].configure(text=short if rail else full,
+            self.nav[name].configure(text=self.t(short if rail else full),
                                      anchor="center" if rail else "w", padx=self.px(3 if rail else 11))
         self._panels(self.compose, self.task_card, self.result_card, stacked, 6, 5, False)
         self._panels(self.quotas_grid, self.entries_card, self.detail_shell, stacked, 10, 11, True)
@@ -656,9 +732,9 @@ class Window:
             pane.canvas.yview_moveto(max(0, next_top) / max(1, pane.inner.winfo_height()))
             return
 
-    def _message(self, text, *, refresh_error=False):
+    def _message(self, text, *, refresh_error=False, **values):
         self.showing_refresh_error = refresh_error
-        self.notice.configure(text=text)
+        self._caption(self.notice, text, **values)
         if text:
             self.notice.grid()
         else:
@@ -673,8 +749,8 @@ class Window:
         titles = {"route": ("路由工作台", "根据任务类型和可用额度，选择本次使用的 AI 入口。"),
                   "quotas": ("额度与入口", "查看各渠道的剩余额度、来源及更新时间。"),
                   "history": ("本次记录", "本窗口的派发记录在关闭时清空。")}
-        self.heading.configure(text=titles[name][0])
-        self.subtitle.configure(text=titles[name][1])
+        self._caption(self.heading, titles[name][0])
+        self._caption(self.subtitle, titles[name][1])
         self._message("")
         if name == "quotas":
             self.update_entries()
@@ -710,9 +786,9 @@ class Window:
         if self.refreshing or self.closing:
             return "break"
         self.refreshing = True
-        self.refresh_button.configure(text="刷新中…")
+        self._caption(self.refresh_button, "刷新中…")
         self.refresh_button.state(["disabled"])
-        self.sync_text.configure(text="正在读取本机状态…")
+        self._caption(self.sync_text, "正在读取本机状态…")
 
         def worker():
             try:
@@ -751,18 +827,18 @@ class Window:
         self.refreshing = False
         if self.closing:
             return
-        self.refresh_button.configure(text="刷新")
+        self._caption(self.refresh_button, "刷新")
         self.refresh_button.state(["!disabled"])
         if error is not None:
-            self.sync_text.configure(text="刷新失败")
-            self._message("刷新失败。" + (error or "请稍后重试。"), refresh_error=True)
+            self._caption(self.sync_text, "刷新失败")
+            self._message("刷新失败。{detail}", detail=error or "请稍后重试。", refresh_error=True)
             if not self.ready:
-                self.choice_name.configure(text="暂时无法检测入口")
+                self._caption(self.choice_name, "暂时无法检测入口")
             return
         if self.showing_refresh_error:
             self._message("")
         self.ready = True
-        self.sync_text.configure(text="上次刷新  " + datetime.now().strftime("%H:%M:%S"))
+        self._caption(self.sync_text, "上次刷新  {stamp}", stamp=datetime.now().strftime("%H:%M:%S"))
         self._targets()
         self._refresh_reading_views()
 
@@ -801,11 +877,11 @@ class Window:
         available = sorted((e for e in self.router.endpoints if e.available or e.id ==
                            self.chosen_id), key=self._order)
         ids = [""] + [e.id for e in available]
-        labels = ["自动推荐入口"] + [_entry_label(e) + ("" if e.available else "（未检测到）")
+        labels = [self.t("自动推荐入口")] + [self._entry_label(e) + ("" if e.available else self.t("（未检测到）"))
                                for e in available]
         if self.chosen_id and self.chosen_id not in ids:
             ids.append(self.chosen_id)
-            labels.append("先前选择的入口已不可用")
+            labels.append(self.t("先前选择的入口已不可用"))
         self.target_ids = ids
         self.target_combo.configure(values=labels)
         self.target_combo.current(ids.index(self.chosen_id))
@@ -835,19 +911,19 @@ class Window:
             row = self.frame(self.preview_list)
             row.pack(fill="x")
             row.grid_columnconfigure(0, weight=1)
-            self.label(row, _entry_label(entry), 10, True, wrap=True).grid(
+            self.label(row, self._entry_label(entry), 10, True, wrap=True).grid(
                 row=0, column=0, sticky="ew", padx=(0, self.px(8)))
             self.label(row, percent_text(q.remaining_percent), 13, True,
                        ACCENT).grid(row=0, column=1, rowspan=2, sticky="e")
-            stamp = "更新于 " + _local_stamp(q.observed_utc) if q.observed_utc else ""
-            self.label(row, _join(q.source, stamp), 9, fg=MUTED, wrap=True).grid(
+            stamp = self.t("更新于 {stamp}").format(stamp=_local_stamp(q.observed_utc)) if q.observed_utc else ""
+            self.label(row, _join(self.t(q.source), stamp), 9, fg=MUTED, wrap=True).grid(
                 row=1, column=0, sticky="ew", padx=(0, self.px(8)))
 
     def update_route(self):
         if not self.ready or self.closing:
             return
         prompt = self.prompt.get("1.0", "end-1c")
-        category = self.domain_var.get()
+        category = DOMAINS[max(0, self.domain_combo.current())]
         actual = domain.detect(prompt) if category == "自动识别" else category
         choices = self.router.rank(actual, prompt)
         self.choice = next((c for c in choices if (
@@ -855,39 +931,36 @@ class Window:
         c = self.choice
         self.choice_source.pack_forget()
         if not prompt.strip() and not self.chosen_id:
-            self.choice_name.configure(text="等待任务")
-            self.choice_meta.configure(text="输入任务后，将显示推荐入口和分配原因。")
+            self._caption(self.choice_name, "等待任务")
+            self._caption(self.choice_meta, "输入任务后，将显示推荐入口和分配原因。")
             self.choice_quota.configure(text="")
             self.choice_reason.configure(text="")
         elif c is None:
-            self.choice_name.configure(text="暂无可用入口")
-            self.choice_meta.configure(text=actual)
+            self._caption(self.choice_name, "暂无可用入口")
+            self.choice_meta.configure(text=self.t(actual))
             self.choice_quota.configure(text="")
-            self.choice_reason.configure(text="可前往「额度与入口」查看渠道状态，或刷新后再试。")
+            self._caption(self.choice_reason, "可前往「额度与入口」查看渠道状态，或刷新后再试。")
         else:
             e = c.endpoint
             q = c.quota
-            self.choice_name.configure(text=e.name)
+            self.choice_name.configure(text=self.t(e.name))
             model = e.model if e.model and e.model.casefold() not in e.name.casefold() else ""
-            self.choice_meta.configure(text=_join(e.vendor, e.channel, model, actual))
+            self.choice_meta.configure(text=_join(self.t(e.vendor), self.t(e.channel), model, self.t(actual)))
             self.choice_quota.configure(
-                text=("剩余 " + percent_text(q.remaining_percent)) if _known(q) else "剩余额度未知")
+                text=self.t("剩余 {percent}").format(percent=percent_text(q.remaining_percent)) if _known(q) else self.t("剩余额度未知"))
             if _known(q):
                 stamp = _local_stamp(q.observed_utc)
-                self.choice_source.configure(text=_join(q.source, "更新于 " + stamp if stamp else ""))
+                self.choice_source.configure(text=_join(self.t(q.source), self.t("更新于 {stamp}").format(stamp=stamp) if stamp else ""))
                 self.choice_source.pack(before=self.choice_reason, fill="x", pady=(self.px(2), 0))
-            reason = c.reason
-            if _known(q):
-                reason = reason.replace("剩余 " + percent_text(q.remaining_percent) +
-                                        " · ", "").replace(" · 剩余 " + percent_text(q.remaining_percent), "")
-            else:
-                reason = reason.replace(" · 额度未知", "")
+            quota_reason = "剩余 " + percent_text(q.remaining_percent) if _known(q) else "额度未知"
+            parts = [self.t(part) for part in c.reason.split(" · ") if part != quota_reason]
+            reason = " · ".join(parts)
             if not e.can_execute:
-                reason += "。打开后需手动粘贴发送。"
+                reason = _join(reason, self.t("打开后需手动粘贴发送。"))
             if self.chosen_id:
-                reason = "手动指定。" + reason
+                reason = _join(self.t("手动指定。"), reason)
             self.choice_reason.configure(text=reason)
-        self.run_button.configure(text="复制并打开入口" if c and not c.endpoint.can_execute else "执行任务")
+        self._caption(self.run_button, "复制并打开入口" if c and not c.endpoint.can_execute else "执行任务")
         self.run_button.state(
             ["!disabled" if c and c.eligible and self.running is None and prompt.strip() else "disabled"])
 
@@ -908,10 +981,10 @@ class Window:
             return
         e = self.choice.endpoint
         if old != e.id:
-            self._message("推荐入口已更新为 " + e.name + "，请核对后再派发。")
+            self._message("推荐入口已更新为 {name}，请核对后再派发。", name=e.name)
             return
         task = self.prompt.get("1.0", "end-1c")
-        record = Record(e.name, e.id, e.channel, task, self.domain_var.get(),
+        record = Record(e.name, e.id, e.channel, task, DOMAINS[max(0, self.domain_combo.current())],
                         datetime.now().strftime("%H:%M:%S"), "执行中" if e.can_execute else "正在打开")
         self.history.append(record)
         self.last_record = record
@@ -954,7 +1027,7 @@ class Window:
                 output = "已取消本次本地执行。" if cancel_event.is_set() else str(exc) or type(exc).__name__
             else:
                 state = "已取消" if cancel_event.is_set() else "已完成"
-                output = "已取消本次本地执行。" if cancel_event.is_set() else (result or "此入口已结束执行，没有返回文本。")
+                output = "已取消本次本地执行。" if cancel_event.is_set() else (result or "")
             self.events.put(("result", (record, state, output, state == "失败")))
 
         threading.Thread(target=worker, name="ModelRelay-dispatch", daemon=True).start()
@@ -962,7 +1035,7 @@ class Window:
     def cancel(self):
         if self.cancel_event is not None:
             self.cancel_button.state(["disabled"])
-            self.out_status.configure(text="正在取消执行…")
+            self._caption(self.out_status, "正在取消执行…")
             self.cancel_event.set()
 
     def _finish(self, record, state, result, penalty):
@@ -980,16 +1053,31 @@ class Window:
         if self.page == "history":
             self._update_history()
 
+    def _result_text(self, r):
+        if r.state == "已完成":
+            # Provider responses are opaque, including a response matching a UI label exactly.
+            if isinstance(r.result, providers.TruncatedResponse):
+                return r.result.display(self.t)
+            return r.result or self.t("此入口已结束执行，没有返回文本。")
+        for prefix in ("任务内容已复制。打开入口失败。", "转交失败。"):
+            if r.result.startswith(prefix):
+                return self.t(prefix + "{detail}").format(detail=self.t(r.result[len(prefix):]))
+        return self.t(r.result)
+
     def _output(self, r):
         if not self.out_card.winfo_manager():
             self.out_card.pack(before=self.quota_preview, fill="x", pady=(self.px(10), 0))
-        self.out_status.configure(text=_join(r.name, r.channel, r.state, r.when))
-        self._set_text(self.output, r.result)
+        if self.running is r and self.cancel_event and self.cancel_event.is_set():
+            self._caption(self.out_status, "正在取消执行…")
+        else:
+            self.out_status.configure(text=_join(self.t(r.name), self.t(r.channel), self.t(r.state), r.when))
+        output = self._result_text(r)
+        self._set_text(self.output, output)
         self.output_frame.pack_forget()
         self.copy_prompt.pack_forget()
-        if r.result:
+        if output:
             self.output_frame.pack(fill="x", pady=(self.px(7), 0))
-        self.copy_output.state(["!disabled" if r.result else "disabled"])
+        self.copy_output.state(["!disabled" if output else "disabled"])
         if r.copied or r.state == "失败":
             self.copy_prompt.pack(anchor="w", pady=(self.px(6), 0))
 
@@ -1000,7 +1088,7 @@ class Window:
             self.root.clipboard_clear()
             self.root.clipboard_append(value)
         except tk.TclError as exc:
-            self._message("无法写入剪贴板。" + str(exc))
+            self._message("无法写入剪贴板。{detail}", detail=str(exc))
         else:
             self._message(message)
 
@@ -1009,9 +1097,15 @@ class Window:
             return
         prior = self.entries.selection()
         search = self.search_var.get().strip().casefold()
-        chan = self.channel_var.get()
-        eps = [e for e in self.router.endpoints if (not self.available_var.get() or e.available) and
-               (chan == "全部渠道" or e.channel == chan) and (not search or search in " ".join((e.name, e.vendor, e.id)).casefold())]
+        chan = CHANNELS[max(0, self.channel_combo.current())]
+        eps = [
+            e for e in self.router.endpoints
+            if (not self.available_var.get() or e.available)
+            and (chan == "全部渠道" or e.channel == chan)
+            and (not search or search in " ".join((
+                e.name, e.vendor, e.id, tr(e.name, "en"), tr(e.vendor, "en"),
+            )).casefold())
+        ]
         eps.sort(key=self._order)
         self.visible_entries = {e.id: e for e in eps}
         ids = set(self.visible_entries)
@@ -1020,8 +1114,8 @@ class Window:
                 self.entries.delete(iid)
         for i, e in enumerate(eps):
             q = self.router.get_quota(e.id)
-            vals = (e.name + ("" if e.available else "（未检测到）"), e.channel,
-                    percent_text(q.remaining_percent) if _known(q) else "未知")
+            vals = (self.t(e.name) + ("" if e.available else self.t("（未检测到）")), self.t(e.channel),
+                    percent_text(q.remaining_percent) if _known(q) else self.t("未知"))
             if self.entries.exists(e.id):
                 self.entries.item(e.id, values=vals)
                 self.entries.move(e.id, "", i)
@@ -1042,8 +1136,8 @@ class Window:
         self.usage_hint.pack_forget()
         if e is None:
             self.manual_owner = None
-            self.detail_name.configure(text="没有符合条件的入口")
-            self.detail_meta.configure(text="可更改搜索词或渠道筛选。")
+            self._caption(self.detail_name, "没有符合条件的入口")
+            self._caption(self.detail_meta, "可更改搜索词或渠道筛选。")
             self.detail_body.pack_forget()
             return
         q = self.router.get_quota(e.id)
@@ -1051,37 +1145,37 @@ class Window:
             self.manual_owner = e.id
             self.manual_var.set("")
             self.strength_form.pack_forget()
-            self.manual_message.configure(text="请填入此渠道显示的百分比，切换账号后需更新。有效官方读数优先。")
+            self._caption(self.manual_message, "请填入此渠道显示的百分比，切换账号后需更新。有效官方读数优先。")
             self.detail_pane.canvas.yview_moveto(0)
         self.detail_body.pack(fill="x")
-        self.detail_name.configure(text=e.name)
+        self.detail_name.configure(text=self.t(e.name))
         self.detail_meta.configure(text=_join(
-            e.vendor, e.channel, "支持命令派发" if e.available and e.can_execute else "可打开" if e.available else "未检测到"))
-        self.amount.configure(text=percent_text(q.remaining_percent) if _known(q) else "未知")
+            self.t(e.vendor), self.t(e.channel), self.t("支持命令派发" if e.available and e.can_execute else "可打开" if e.available else "未检测到")))
+        self.amount.configure(text=percent_text(q.remaining_percent) if _known(q) else self.t("未知"))
         self.amount_bar.pack_forget()
         if _known(q):
             self.amount_bar.configure(value=q.remaining_percent)
             self.amount_bar.pack(fill="x", before=self.source, pady=(self.px(3), 0))
-        self.source.configure(text="来源  " + ((q.source if q else "") or "暂无数据"))
+        self.source.configure(text=self.t("来源") + "  " + self.t((q.source if q else "") or "暂无数据"))
         page = USAGE_PAGES.get(e.id)
         if page:
-            self.usage_button.configure(text=page[0])
+            self._caption(self.usage_button, page[0])
             self.usage_button.pack(anchor="w", pady=(self.px(7), 0))
-            self.usage_hint.configure(text=page[2])
+            self._caption(self.usage_hint, page[2])
             self.usage_hint.pack(fill="x", pady=(self.px(3), 0))
         times = []
         if q is not None:
             for title, value in (("采集于", q.observed_utc), ("重置于", q.reset_utc), ("有效至", q.expires_utc)):
                 if value:
-                    times.append(title + " " + _local_stamp(value))
+                    times.append(self.t(title) + " " + _local_stamp(value))
         self.timing.configure(text="   ".join(times))
-        self.notes.configure(text=(q.detail if q else "") or "")
+        self.notes.configure(text=self.t((q.detail if q else "") or ""))
         try:
             strengths = self.router.get_strengths(e.id)
         except KeyError:
             strengths = e.strengths
-        self.desc.configure(text=(e.description or "") + ("\n擅长方向  " +
-                            "、".join(strengths) if strengths else ""))
+        names = ("、" if self.language == "zh" else ", ").join(self.t(key) for key in strengths)
+        self.desc.configure(text=self.t(e.description or "") + ("\n" + self.t("擅长方向") + "  " + names if names else ""))
         self.clear_quota.state(["!disabled" if self.router.has_manual(e.id) else "disabled"])
         self.use_button.state(["!disabled" if e.available and (
             not _known(q) or q.remaining_percent > 0) else "disabled"])
@@ -1093,7 +1187,7 @@ class Window:
             try:
                 os.startfile(page[1])
             except OSError as exc:
-                self._message("无法打开用量页面。" + str(exc))
+                self._message("无法打开用量页面。{detail}", detail=str(exc))
 
     def _change_quota(self, clear):
         e = self._selected_entry()
@@ -1109,16 +1203,16 @@ class Window:
                 except ValueError:
                     value = float("nan")
                 if not math.isfinite(value) or not 0 <= value <= 100:
-                    self.manual_message.configure(text="请输入 0 到 100 之间的剩余百分比，例如 65。")
+                    self._caption(self.manual_message, "请输入 0 到 100 之间的剩余百分比，例如 65。")
                     self.manual_entry.focus_set()
                     return
-                self.router.set_manual(e.id, value, int(self.validity_var.get().split()[1]))
+                self.router.set_manual(e.id, value, VALIDITY_HOURS[self.validity_combo.current()])
         except (OSError, ValueError, RuntimeError) as exc:
-            self.manual_message.configure(text="保存更改失败。" + str(exc))
+            self._caption(self.manual_message, "保存更改失败。{detail}", detail=str(exc))
             return
         self._refresh_reading_views()
         self.manual_var.set("")
-        self.manual_message.configure(text="已清除此入口的人工值。" if clear else "已保存人工额度，有效官方读数优先。")
+        self._caption(self.manual_message, "已清除此入口的人工值。" if clear else "已保存人工额度，有效官方读数优先。")
 
     def _toggle_strength(self):
         if self.strength_form.winfo_manager():
@@ -1144,7 +1238,7 @@ class Window:
         try:
             self.router.set_strengths(e.id, None if reset else keys)
         except (OSError, ValueError, RuntimeError) as exc:
-            self._message("更新擅长领域失败。" + str(exc))
+            self._message("更新擅长领域失败。{detail}", detail=str(exc))
             return
         self.strength_form.pack_forget()
         self._show_entry()
@@ -1170,7 +1264,7 @@ class Window:
         self.hist_grid.grid(row=0, column=0, sticky="nsew")
         for i, r in enumerate(self.history):
             iid = str(i)
-            vals = (r.name, r.when, r.state)
+            vals = (self.t(r.name), r.when, self.t(r.state))
             if self.hist_tree.exists(iid):
                 self.hist_tree.item(iid, values=vals)
             else:
@@ -1186,17 +1280,17 @@ class Window:
     def _show_record(self):
         r = self._selected_record()
         if r:
-            self.hist_title.configure(text=r.name)
-            self.hist_meta.configure(text=_join(r.channel, r.state, r.when))
-            self._set_text(self.hist_text, "任务内容\n" + r.task + "\n\n执行结果\n" + r.result)
-            self.copy_history.state(["!disabled" if r.result else "disabled"])
+            self.hist_title.configure(text=self.t(r.name))
+            self.hist_meta.configure(text=_join(self.t(r.channel), self.t(r.state), r.when))
+            self._set_text(self.hist_text, self.t("任务内容") + "\n" + r.task + "\n\n" + self.t("执行结果") + "\n" + self._result_text(r))
+            self.copy_history.state(["!disabled" if self._result_text(r) else "disabled"])
 
     def _reuse(self):
         r = self._selected_record()
         if r:
             self.prompt.delete("1.0", "end")
             self.prompt.insert("1.0", r.task)
-            self.domain_var.set(r.domain)
+            self.domain_combo.current(DOMAINS.index(r.domain))
             self.chosen_id = r.target_id
             self._targets()
             self.update_route()
