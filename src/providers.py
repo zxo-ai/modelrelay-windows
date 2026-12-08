@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 
 from models import Endpoint
@@ -518,24 +519,108 @@ def _gemini_answer(text):
     raise RuntimeError("Gemini 未返回有效的最终回答。")
 
 
-def _agy_answer(text):
-    for line in reversed(text.splitlines()):
-        try:
-            event = json.loads(line)
-        except ValueError:
+def _conversation_id(value):
+    if isinstance(value, str) and len(value) == 36:
+        with contextlib.suppress(ValueError):
+            if str(uuid.UUID(value)) == value.lower():
+                return value.lower()
+    return ""
+
+
+class AntigravityTurnError(RuntimeError):
+    def __init__(self, message, conversation_id=""):
+        super().__init__(message)
+        self.conversation_id = _conversation_id(conversation_id)
+
+
+def resume_antigravity(endpoint_id, conversation_id):
+    conversation_id = _conversation_id(conversation_id)
+    if not conversation_id or endpoint_id.split(":", 1)[0] != "antigravity-cli":
+        raise ValueError("无效的 Antigravity 会话。")
+    target = _resolve(Endpoint("antigravity-cli"))
+    recovery = _roots()[0] / "ZXO" / "ModelRelay" / "Recovery"
+    recovery.mkdir(parents=True, exist_ok=True)
+    subprocess.Popen([target.path, "--mode", "plan", "--conversation", conversation_id],
+                     cwd=recovery, shell=False, creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
+_AGY_DENIAL = re.compile(r'Print mode: soft-denying tool confirmation(?: "[A-Za-z0-9_.-]{1,80}")? at step \d+')
+_AGY_STOP = {
+    "WAITING": "Antigravity 正在等待输入。请在交互终端继续。",
+    "CANCELED": "Antigravity 已取消这次执行。",
+    "INTERRUPTED": "Antigravity 的执行已中断。",
+    "ERROR": "Antigravity 报告本次任务失败。",
+    "SUCCESS": "Antigravity 已结束执行，但没有提供可显示的最终答复。",
+}
+
+
+def _agy_completed_step(events, conversation_id):
+    # Only the last response in this turn can be a final answer. Tool output,
+    # thoughts and earlier progress messages must never become an answer.
+    parts = []
+    index = None
+    for event in reversed(events):
+        if event.get("event") != "step_update":
+            break
+        step = event.get("step_update")
+        if not isinstance(step, dict) or step.get("conversation_id") != conversation_id:
+            break
+        if step.get("step_type") == "checkpoint" and index is None:
             continue
-        if not isinstance(event, dict) or event.get("event") != "result":
-            continue
-        result = event.get("result", {})
-        if isinstance(result, dict):
-            answer = result.get("response")
-            if result.get("status") != "ERROR" and isinstance(answer, str) and answer.strip():
-                return answer.strip()
-            reason = result.get("error")
-            if isinstance(reason, str) and reason.strip():
-                raise _ProviderFailure(reason)
-            raise RuntimeError("Antigravity 未返回回答。")
-    raise RuntimeError("Antigravity 未返回完整的最终回答。")
+        step_index = step.get("step_index")
+        if step.get("step_type") != "agent_response" or type(step_index) is not int:
+            break
+        if index is None:
+            if step.get("state") != "DONE":
+                break
+            index = step_index
+        elif step_index != index or step.get("state") != "ACTIVE":
+            break
+        delta = step.get("text_delta")
+        if isinstance(delta, str):
+            parts.append(delta)
+    return "".join(reversed(parts)).strip()
+
+
+def _agy_answer(text, *, stderr="", log=None, prompt="", clipped=False, exit_code=0):
+    events = list(_events(text))
+    last = events.pop() if events else {}
+    result = last.get("result") if last.get("event") == "result" else None
+    result = result if isinstance(result, dict) else {}
+    conversation_id = result.get("conversation_id")
+    if not conversation_id:
+        conversation_id = next((e.get("conversation_id") for e in reversed(events)
+                                if e.get("event") == "init"), None)
+    status = result.get("status")
+    reason = result.get("error")
+    succeeded = status == "SUCCESS" and not reason and not exit_code
+    if succeeded:
+        answer = result.get("response")
+        if isinstance(answer, str) and answer.strip():
+            return answer.strip()
+
+    message = "Antigravity 未返回完整的最终回答。"
+    if isinstance(status, str):
+        message = _AGY_STOP.get(status, message)
+    detail = reason if isinstance(reason, str) and reason.strip() else stderr
+    denial = _AGY_DENIAL.search(stderr)
+    if log is not None and not denial:
+        with contextlib.suppress(OSError):
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(0, end - 65536))
+            denial = _AGY_DENIAL.search(log.read().decode("utf-8", "replace"))
+    if denial:
+        message = "Antigravity 需要确认工具操作，后台执行无法批准。请在交互终端继续原会话。"
+        detail = denial.group()
+    elif succeeded and not clipped and conversation_id:
+        answer = _agy_completed_step(events, conversation_id)
+        if answer:
+            return answer
+    elif exit_code and not detail:
+        detail = f"CLI 退出码 {exit_code}"
+    if detail:
+        message += "\n" + _diagnostic(detail, prompt)
+    raise AntigravityTurnError(message, conversation_id)
 
 
 _READ_ANSWER = {"codex-cli": _codex_answer, "grok-cli": _result_answer, "claude-cli": _result_answer,
@@ -560,12 +645,15 @@ def run(endpoint: Endpoint, prompt: str, cancel: threading.Event) -> str:
     try:
         cli = target.id.split(":")[0]
         parse = _READ_ANSWER.get(cli)
-        text = _execute(args, data, cancel, 300, workdir=folder, env=env,
-                        tail_stdout=cli in {"antigravity-cli", "codex-cli"}, parse=parse, prompt=prompt)
-        try:
-            return parse(text) if parse else text
-        except _ProviderFailure as reason:
-            raise RuntimeError("供应商返回错误。\n" + _diagnostic(str(reason), prompt)) from None
+        with contextlib.ExitStack() as cleanup:
+            log = None
+            if cli == "antigravity-cli":
+                # agy can emit a tool denial only to its file log, even with exit code zero.
+                log = cleanup.enter_context(tempfile.NamedTemporaryFile(prefix="ModelRelay-agy-", suffix=".log",
+                                                                        delete_on_close=False))
+                args += ["--log-file", log.name]
+            return _execute(args, data, cancel, 300, workdir=folder, env=env,
+                            tail_stdout=cli in {"antigravity-cli", "codex-cli"}, parse=parse, prompt=prompt, agy_log=log)
     finally:
         # Third-party processes may create files. Never recurse through their output or links.
         with contextlib.suppress(OSError):
@@ -630,7 +718,7 @@ def read_cli_output(args, *, timeout, workdir, env=None):
 
 
 def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=False, parse=None,
-             output_limit=4*1024*1024, prompt=""):
+             output_limit=4*1024*1024, prompt="", agy_log=None):
     if cancel and cancel.is_set():
         raise InterruptedError("任务已取消。")
     job = _Job()
@@ -651,6 +739,8 @@ def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=Fals
                     buffer.extend(chunk)
                     if len(buffer) > cap:
                         del buffer[:-cap]
+                        if buffer is output and not clipped:
+                            clipped.append(True)
                 elif len(buffer) + len(chunk) <= cap:
                     buffer.extend(chunk)
                 else:
@@ -683,6 +773,9 @@ def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=Fals
                 time.sleep(0.05)
         text = _ANSI.sub("", output.decode("utf-8", "replace")).strip()
         detail = _ANSI.sub("", error.decode("utf-8", "replace")).strip()
+        if parse is _agy_answer:
+            return _agy_answer(text, stderr=detail, log=agy_log, prompt=prompt, clipped=bool(clipped),
+                               exit_code=process.returncode)
         if process.returncode:
             diagnostic = detail
             if parse and text:
@@ -699,7 +792,12 @@ def _execute(args, data, cancel, timeout, *, workdir, env=None, tail_stdout=Fals
             raise RuntimeError(f"CLI 退出码 {process.returncode}\n{_diagnostic(diagnostic, prompt)}".strip())
         if not text:
             raise RuntimeError(("CLI 已退出，未返回文本。\n" + _diagnostic(detail, prompt)).strip())
-        return TruncatedResponse(text) if clipped else text
+        if parse:
+            try:
+                return parse(text)
+            except _ProviderFailure as reason:
+                raise RuntimeError("供应商返回错误。\n" + _diagnostic(str(reason), prompt)) from None
+        return TruncatedResponse(text) if clipped and not tail_stdout else text
     finally:
         if job.handle:
             job.close()
