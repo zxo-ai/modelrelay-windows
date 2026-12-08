@@ -50,6 +50,14 @@ _MESSAGES = {
     "Gemini 报告任务失败。": "Gemini reported that the task failed.",
     "Gemini 未返回有效的最终回答。": "Gemini did not return a valid final answer.",
     "Antigravity 未返回回答。": "Antigravity did not return an answer.",
+    "无效的 Antigravity 会话。": "Invalid Antigravity conversation.",
+    "Antigravity 需要确认工具操作，后台执行无法批准。请在交互终端继续原会话。":
+        "Antigravity needs your approval to use a tool. Continue the original conversation in an interactive terminal.",
+    "Antigravity 正在等待输入。请在交互终端继续。": "Antigravity is waiting for input. Continue in an interactive terminal.",
+    "Antigravity 已取消这次执行。": "Antigravity canceled this run.",
+    "Antigravity 的执行已中断。": "The Antigravity run was interrupted.",
+    "Antigravity 报告本次任务失败。": "Antigravity reported that the task failed.",
+    "Antigravity 已结束执行，但没有提供可显示的最终答复。": "Antigravity finished without providing a final answer to display.",
     "Antigravity 未返回完整的最终回答。": "Antigravity did not return a complete final answer.",
     "任务已取消。": "Task canceled.",
     "请输入不含空字符的任务文本。": "Enter a task without null characters.",
@@ -101,6 +109,8 @@ def translate(text: str) -> str | None:
     if local_exit and local_exit.group(2) in _MESSAGES:
         return "CLI exit code " + local_exit.group(1) + " · " + _MESSAGES[local_exit.group(2)]
     if newline and header in {"CLI 已退出，未返回文本。", "供应商返回错误。"}:
+        return _MESSAGES[header] + newline + detail
+    if newline and header.startswith("Antigravity ") and header in _MESSAGES:
         return _MESSAGES[header] + newline + detail
     description = _MODEL_DESCRIPTION.fullmatch(text)
     if description:

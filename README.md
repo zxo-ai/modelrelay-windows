@@ -6,14 +6,14 @@ ModelRelay is a Windows desktop app that helps you choose which AI tool to use f
 
 ## Install
 
-Download `ModelRelay-1.1.0-Windows-x64.msi` from [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases/latest). Run the installer, then open **ZXO ModelRelay** from the desktop or Start menu. It installs for the current user on Windows 10 or 11 x64 and includes Python and Tk. You can uninstall it from Windows Settings.
+Download `ModelRelay-1.1.1-Windows-x64.msi` from [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases/latest). Run the installer, then open **ZXO ModelRelay** from the desktop or Start menu. It installs for the current user on Windows 10 or 11 x64 and includes Python and Tk. You can uninstall it from Windows Settings.
 
 The interface opens in English. Click **简体中文** next to **Refresh** in the upper right to switch to Chinese. Click **English** there to switch back. ModelRelay remembers your choice on the next launch and keeps existing quota and routing preferences.
 
 The release includes a SHA-256 checksum. The MSI is unsigned. The bundled Python executables retain their Python Software Foundation signatures.
 
 ```powershell
-Get-FileHash .\ModelRelay-1.1.0-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\ModelRelay-1.1.1-Windows-x64.msi -Algorithm SHA256
 ```
 
 ## Use the router
@@ -24,6 +24,8 @@ Get-FileHash .\ModelRelay-1.1.0-Windows-x64.msi -Algorithm SHA256
 4. Open the quota view to inspect the source, observation time, usage windows and reset times. When a provider has no verified balance, you can record a percentage with an expiry time or edit the task domains for that endpoint.
 
 The task history belongs to the current window. Changing the interface language preserves the original prompt and model response.
+
+If an Antigravity task pauses for input or a tool needs approval, choose **Resume Antigravity session** in the result or session history. It opens the same conversation in an interactive terminal where you can review the request.
 
 ### Quota sources
 

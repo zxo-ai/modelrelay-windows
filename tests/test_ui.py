@@ -161,6 +161,52 @@ class DesktopTests(unittest.TestCase):
         w.run_button.invoke()
         self.assertEqual(self.api.calls, [])
 
+    def test_antigravity_failure_can_resume_only_its_original_session(self):
+        from providers import AntigravityTurnError
+
+        w = self.window
+        endpoint_id = "antigravity-cli:fixture"
+        session_id = "01234567-89ab-4def-8123-0123456789ab"
+        self.entries.append(Endpoint(endpoint_id, "Fixture AG", "Google", "CLI", available=True, can_execute=True))
+        w.refresh()
+        self.until(lambda: not w.refreshing)
+        self.select_target(endpoint_id)
+        draft = "Read the test document"
+        self.task(draft)
+        failures = [AntigravityTurnError("供应商返回错误。\n未知", session_id),
+                    AntigravityTurnError("No session", "--invalid-id")]
+        with patch.object(self.api, "run", side_effect=failures) as run, \
+                patch.object(self.api, "resume_antigravity", create=True) as resume:
+            w.run_button.invoke()
+            self.until(lambda: w.running is None)
+            self.assertEqual(w.last_record.state, "失败")
+            self.assertEqual(w.resume_output.cget("text"), "Resume Antigravity session")
+            self.assertEqual(w.resume_output.winfo_manager(), "pack")
+            self.assertEqual(w.output.get("1.0", "end-1c"), "The provider returned an error.\n未知")
+            resume.assert_not_called()
+            w.resume_output.invoke()
+            resume.assert_called_once_with(endpoint_id, session_id)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
+            self.assertEqual(len(w.history), 1)
+
+            w.run_button.invoke()
+            self.until(lambda: w.running is None)
+            self.assertFalse(w.resume_output.winfo_manager())
+            w.nav["history"].invoke()
+            self.assertFalse(w.resume_history.winfo_manager())
+            w.hist_tree.selection_set("0")
+            self.until(lambda: bool(w.resume_history.winfo_manager()))
+            w.language_button.invoke()
+            self.assertEqual(w.resume_history.cget("text"), "继续原 Antigravity 会话")
+            resume.side_effect = OSError("Fixture unavailable")
+            w.resume_history.invoke()
+            self.assertEqual(resume.call_args.args, (endpoint_id, session_id))
+            self.assertEqual(w.notice.cget("text"), "无法打开原 Antigravity 会话。Fixture unavailable")
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(w.prompt.get("1.0", "end-1c"), draft)
+            self.assertEqual(len(w.history), 2)
+
     def test_reset_changes_display_without_polling_provider(self):
         w = self.window
         w.nav["quotas"].invoke()

@@ -8,12 +8,12 @@ ModelRelay 是 Windows 上的多模型桌面入口。它读取本机 AI 工具�
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases) 下载 `ModelRelay-1.1.0-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
+在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases) 下载 `ModelRelay-1.1.1-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
 
 此版本的 MSI 没有发行者代码签名，内含的 Python 运行程序保留 Python Software Foundation 的签名。发布页附有 SHA-256 校验值，可用 PowerShell 核对下载文件。
 
 ```powershell
-Get-FileHash .\ModelRelay-1.1.0-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\ModelRelay-1.1.1-Windows-x64.msi -Algorithm SHA256
 ```
 
 ## 使用
@@ -26,6 +26,8 @@ Get-FileHash .\ModelRelay-1.1.0-Windows-x64.msi -Algorithm SHA256
 Claude、GitHub Copilot、ChatGPT 和 Codex 的额度详情另有供应商用量页或官方指南。按钮只打开网页，方便核对当前登录账号的额度。[Claude 用量说明](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) · [GitHub Copilot 用量说明](https://docs.github.com/en/copilot/how-tos/manage-and-track-spending/monitor-ai-usage) · [ChatGPT 与 Codex 用量说明](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits)
 
 界面默认使用英文。点击右上角 **Refresh** 旁边的 **简体中文** 就能切换。切回时点同一位置的 **English**。下次启动会记住选择，已有的手工额度和领域偏好会保留。
+
+Antigravity 等待输入或需要你确认工具操作时，可以在结果区或本次记录中继续原 Antigravity 会话。软件会在交互终端打开同一条对话，由你查看并决定是否批准，任务不会重复发送。
 
 ### 额度来源
 
