@@ -6,12 +6,12 @@ ModelRelay 是 Windows 上的多模型桌面入口。它读取本机 AI 工具�
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases) 下载 `ModelRelay-1.0.0-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
+在 [GitHub Releases](https://github.com/zxo-ai/modelrelay-windows/releases) 下载 `ModelRelay-1.0.1-Windows-x64.msi`。双击安装后，从桌面或开始菜单打开 **ZXO ModelRelay**。支持 Windows 10 和 Windows 11 x64，安装在当前用户目录。安装包内含 CPython 和 Tk，无需另装 Python。可在 Windows 设置的「已安装的应用」中卸载。
 
 首版 MSI 没有发行者代码签名，内含的 Python 运行程序保留 Python Software Foundation 的签名。发布页附有 SHA-256 校验值，可用 PowerShell 核对下载文件。
 
 ```powershell
-Get-FileHash .\ModelRelay-1.0.0-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\ModelRelay-1.0.1-Windows-x64.msi -Algorithm SHA256
 ```
 
 ## 使用
