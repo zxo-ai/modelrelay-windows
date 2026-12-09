@@ -91,6 +91,36 @@ ENGLISH = {
     "打开 OpenAI 官方用量说明": "Open OpenAI’s usage guide",
     "支持的订阅可在「设置 → 用量」查看剩余额度和重置时间。":
         "Supported subscriptions show remaining usage and reset times in Settings → Usage.",
+    "问答模式": "Ask mode", "执行模式": "Execute mode",
+    "执行文件夹": "Execute-mode folder", "选择文件夹…": "Choose folder…", "选择执行文件夹": "Choose a folder for execute mode",
+    "尚未选择。开启执行模式时需要选择一个项目文件夹。": "Not chosen yet. Execute mode needs a project folder.",
+    "只推荐能直接派单的智能体": "Recommend only agents that run here",
+    "失败时自动交给下一位": "Hand off to the next agent on failure",
+    "在本机保存任务历史": "Keep task history on this computer",
+    "还没有派发记录。": "No tasks have been sent yet.",
+    "清空历史": "Clear history",
+    "要删除本机保存的全部任务记录吗？此操作无法撤销。": "Delete every task saved on this computer? This cannot be undone.",
+    "已清空任务历史。": "Task history cleared.",
+    "无法保存任务历史。{detail}": "Could not save task history. {detail}",
+    "无法清空任务历史。{detail}": "Could not clear task history. {detail}",
+    "无法使用执行文件夹。{detail}": "Cannot use the execute-mode folder. {detail}",
+    "执行模式下没有可用的智能体。可关闭执行模式，或在「额度与入口」查看状态。":
+        "No agent is available in execute mode. Turn execute mode off, or check Quotas & endpoints.",
+    "执行模式：智能体可以修改「{folder}」中的文件并运行命令。":
+        "Execute mode: agents can change files and run commands in “{folder}”.",
+    "智能体可以修改此文件夹中的文件并运行命令：{folder}": "Agents can change files and run commands in: {folder}",
+    "只读问答：智能体在空的临时文件夹中回答，不改动你的文件。":
+        "Ask mode: agents answer from an empty temporary folder and never change your files.",
+    "执行模式 · {folder}": "Execute mode · {folder}",
+    "打分 {score}": "Score {score}",
+    "擅长度": "Fit", "额度未知": "Quota unknown", "额度将尽": "Almost out", "剩余额度": "Quota left",
+    "临近重置": "Resets soon", "可直接运行": "Runs here", "成功率": "Success rate", "响应快": "Fast",
+    "响应慢": "Slow", "近期失败": "Recent failure", "账号不可用": "Account unavailable",
+    "备选  {names}": "Alternatives  {names}",
+    "失败时依次交给  {names}": "If it fails, next  {names}",
+    "上一位未完成，已自动交给 {name}": "The previous agent did not finish. Handed off to {name}",
+    "接力记录": "Hand-offs", "{n} 秒": "{n}s", "没有其他可接手的智能体": "No other agent available",
+    "已中断": "Interrupted",
 }
 
 

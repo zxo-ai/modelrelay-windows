@@ -102,6 +102,70 @@ class ProviderTests(unittest.TestCase):
             args, _ = providers._invocation(providers._Target(id_, "CLI", "cli.exe"), prompt)
             self.assertEqual(len([a for a in args if prompt in a]), 1)
 
+    def test_execute_mode_grants_each_agent_its_folder_and_ask_mode_stays_read_only(self):
+        folder = Path("C:/work/project")
+        expected = {
+            "codex-cli": [["--sandbox", "workspace-write"], ["-C", str(folder)]],
+            "claude-cli": [["--permission-mode", "acceptEdits"], ["--allowed-tools", "Bash PowerShell"],
+                           ["--permission-prompts", "none"]],
+            "gemini-cli": [["--approval-mode", "yolo"]],
+            "antigravity-cli": [["--mode", "auto"]],
+            "hermes-cli": [["--in", str(folder)], ["--yolo"]],
+            "grok-cli": [["--always-approve"], ["--cwd", str(folder)]],
+        }
+        read_only = {"codex-cli": ["--sandbox", "read-only"], "claude-cli": ["--tools", ""],
+                     "gemini-cli": ["--approval-mode", "plan"], "antigravity-cli": ["--mode", "plan"],
+                     "hermes-cli": ["--toolsets", "clarify"], "grok-cli": ["--permission-mode", "plan"]}
+
+        def contains(args, part):
+            return any(args[i:i + len(part)] == part for i in range(len(args)))
+
+        for id_, flags in expected.items():
+            with self.subTest(id=id_):
+                target = providers._Target(id_, "CLI", "cli.exe")
+                act, act_data = providers._invocation(target, "task", folder)
+                ask, ask_data = providers._invocation(target, "task")
+                self.assertTrue(all(contains(act, part) for part in flags), act)
+                self.assertTrue(contains(ask, read_only[id_]), ask)
+                self.assertFalse(contains(act, read_only[id_]), act)
+                self.assertEqual(act_data, ask_data)
+                self.assertNotIn("--dangerously-skip-permissions", act)
+        for id_ in ("copilot-cli", "kiro-cli", "amazonq-cli", "ollama-cli"):
+            with self.assertRaises(RuntimeError):
+                providers._invocation(providers._Target(id_, "CLI", "cli.exe", model="m"), "task", folder)
+
+    def test_execute_folder_must_be_a_specific_existing_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(providers.check_workdir(folder), Path(folder).resolve())
+            for bad in (Path(folder) / "missing", Path(Path(folder).anchor), Path.home(), "", None):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    providers.check_workdir(bad)
+            file = Path(folder) / "file.txt"
+            file.write_text("x")
+            with self.assertRaises(ValueError):
+                providers.check_workdir(file)
+
+    def test_discovered_agents_advertise_execute_mode_only_when_supported(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("codex.exe", "claude.exe", "kiro-cli.exe"):
+                (Path(root) / name).write_bytes(b"MZ")
+            with patch.object(providers, "_dirs", return_value=[Path(root)]), \
+                    patch.object(providers, "_app_table", return_value={}), \
+                    patch.object(providers, "_local_models", return_value=[]):
+                entries = {e.id: e for e in providers.discover()}
+        self.assertTrue(entries["codex-cli"].can_act and entries["claude-cli"].can_act)
+        self.assertTrue(entries["kiro-cli"].can_execute)
+        self.assertFalse(entries["kiro-cli"].can_act)
+        self.assertFalse(any(e.can_act for e in entries.values() if e.channel != "CLI" or not e.available))
+
+    def test_retired_vendor_accounts_are_recognized(self):
+        gemini = ("CLI 退出码 1\nAn unexpected critical error occurred: This client is no longer supported for "
+                  "Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite.")
+        self.assertTrue(providers.account_unavailable(gemini))
+        self.assertTrue(providers.account_unavailable("Your subscription has expired."))
+        for ordinary in ("CLI 等待超时。供应商可能已接收该任务。", "rate limited, retry later", "", None):
+            self.assertFalse(providers.account_unavailable(ordinary))
+
     def test_antigravity_requires_a_final_response(self):
         self.assertEqual(providers._agy_answer('{"event":"init"}\n{"event":"result","result":{"status":"SUCCESS","response":"你好"}}'), "你好")
         for result in ['{"event":"init"}', '{"event":"result","result":{"status":"ERROR","error":"unavailable"}}']:

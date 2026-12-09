@@ -5,7 +5,7 @@ import os
 import sys
 
 
-INSTANCE_NAME = r"Local\ZXO.ModelRelay.Desktop.1.2.0"
+INSTANCE_NAME = r"Local\ZXO.ModelRelay.Desktop.1.3.0"
 
 
 def _restore_window(user, pid):

@@ -1,0 +1,32 @@
+name: Test and package
+'on':
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - name: Run every test with native windows, then build the MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.*/x64/python.exe" |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+\.\d+\.\d+$' -and [version]$_.Directory.Parent.Name -ge [version]'3.12' } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$python) { throw 'Preinstalled Python 3.12+ required' }
+          $env:PYTHONPATH = (Resolve-Path src).Path
+          $env:MODELRELAY_GUI_TEST = '1'
+          & $python.FullName -c "import sys,unittest; s=unittest.defaultTestLoader.discover('tests'); print(s.countTestCases(),'tests',flush=True); r=unittest.TextTestRunner(verbosity=2).run(s); sys.exit(not(r.wasSuccessful() and not r.skipped))"
+          & $python.FullName tools/package.py
+          Get-ChildItem artifacts -File | ForEach-Object {
+            (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() + '  ' + $_.Name
+          } | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: modelrelay-msi, path: artifacts/, if-no-files-found: error, retention-days: 7}
