@@ -1716,6 +1716,7 @@ class Window:
         except (OSError, ValueError) as exc:
             self._message("无法使用执行文件夹。{detail}", detail=str(exc))
             return ""
+        self._message("")
         self._show_folder()
         self._show_mode_note()
         self.update_route()

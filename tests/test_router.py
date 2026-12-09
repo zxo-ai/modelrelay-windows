@@ -168,6 +168,8 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(domain.detect("请调试我的函数"), "编程")
         self.assertEqual(domain.detect("请证明方程的结论"), "推理")
         self.assertEqual(domain.detect("Compute 17 + 19."), "推理")
+        self.assertEqual(domain.detect("用两句话介绍一个能在多个 AI 智能体之间自动分配任务的桌面软件。"), "写作")
+        self.assertEqual(domain.detect("介绍一下这个 Python 函数为什么报错"), "编程")
         self.assertEqual(domain.detect("a " * 60000 + " 请证明这个公式。"), "推理")
 
     def test_settings_and_learning_survive_restart_without_task_text(self):

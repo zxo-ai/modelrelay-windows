@@ -570,9 +570,14 @@ class DesktopTests(unittest.TestCase):
         folder.mkdir()
         self.task("Fix the failing unit test")
         self.assertEqual(w.mode_button.cget("text"), "Ask mode")
+        with patch("ui.filedialog.askdirectory", return_value=str(Path.home())):
+            w.mode_button.invoke()
+        self.assertFalse(w.execute_mode)
+        self.assertIn("home folder", w.notice.cget("text"))
         with patch("ui.filedialog.askdirectory", return_value=str(folder)) as ask:
             w.mode_button.invoke()
         ask.assert_called_once()
+        self.assertEqual(w.notice.cget("text"), "")
         self.assertTrue(w.execute_mode)
         self.assertEqual(w.router.setting("workdir"), str(folder.resolve()))
         self.assertEqual(w.mode_button.cget("text"), "Execute mode")
