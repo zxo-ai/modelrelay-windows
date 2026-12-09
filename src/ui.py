@@ -1249,7 +1249,8 @@ class Window:
         def on_outcome(attempt):
             try:
                 if attempt.state == "失败":
-                    self.router.report_failure(attempt.endpoint_id)
+                    retired = providers.account_unavailable(attempt.detail)
+                    self.router.report_failure(attempt.endpoint_id, 24 * 60 if retired else 5)
                 self.router.record_outcome(attempt.endpoint_id, attempt.state == "已完成", attempt.seconds)
             except (OSError, ValueError):
                 pass  # Learning is best effort; the task result is still shown.

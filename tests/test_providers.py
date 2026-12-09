@@ -158,6 +158,14 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(entries["kiro-cli"].can_act)
         self.assertFalse(any(e.can_act for e in entries.values() if e.channel != "CLI" or not e.available))
 
+    def test_retired_vendor_accounts_are_recognized(self):
+        gemini = ("CLI 退出码 1\nAn unexpected critical error occurred: This client is no longer supported for "
+                  "Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite.")
+        self.assertTrue(providers.account_unavailable(gemini))
+        self.assertTrue(providers.account_unavailable("Your subscription has expired."))
+        for ordinary in ("CLI 等待超时。供应商可能已接收该任务。", "rate limited, retry later", "", None):
+            self.assertFalse(providers.account_unavailable(ordinary))
+
     def test_antigravity_requires_a_final_response(self):
         self.assertEqual(providers._agy_answer('{"event":"init"}\n{"event":"result","result":{"status":"SUCCESS","response":"你好"}}'), "你好")
         for result in ['{"event":"init"}', '{"event":"result","result":{"status":"ERROR","error":"unavailable"}}']:

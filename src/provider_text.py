@@ -20,6 +20,7 @@ _REASONS = {
     "响应快": "Usually fast",
     "响应慢": "Usually slow",
     "不支持执行模式": "No execute mode",
+    "账号或客户端暂不可用，暂停推荐": "Account or client unavailable; paused",
 }
 _QUOTA_MESSAGES = {
     "暂无数据", "未知", "手工记录", "针对该入口手工填写；切换服务账号后需重新核对。",

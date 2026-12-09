@@ -257,6 +257,22 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(profiles.fit(gemini, "写作", ("写作",)), profiles.CUSTOM_FIT)
         self.assertEqual(profiles.default_strengths(Endpoint("codex-cli", model="")), ("编程", "推理"))
 
+    def test_retired_account_hold_survives_restart_and_expires(self):
+        self.router.report_failure("a", 24 * 60)
+        ranked = self.new_router().rank("编程")
+        held = next(c for c in ranked if c.endpoint.id == "a")
+        self.assertIn(("账号不可用", -90), held.breakdown)
+        self.assertEqual(ranked[0].endpoint.id, "b")
+        self.router.record_outcome("a", False)
+        self.assertIn("hold", self.new_router().stats("a"))
+        self.now += timedelta(hours=25)
+        self.assertEqual(self.new_router().rank("编程")[0].endpoint.id, "a")
+        restored = self.new_router()
+        restored.report_failure("a", 24 * 60)
+        restored.record_outcome("a", True, 5)
+        self.assertNotIn("hold", restored.stats("a"))
+        self.assertEqual(self.new_router().rank("编程")[0].endpoint.id, "a")
+
 
 if __name__ == "__main__":
     unittest.main()

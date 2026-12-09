@@ -102,7 +102,7 @@ class Router:
             seconds = None
         with self._gate:
             old = self._stats.get(id, {})
-            entry = {
+            entry = {**({"hold": old["hold"]} if "hold" in old and not succeeded else {}),
                 "ok": round(old.get("ok", 0.0) * 0.85 + (1 if succeeded else 0), 4),
                 "fail": round(old.get("fail", 0.0) * 0.85 + (0 if succeeded else 1), 4),
                 "runs": old.get("runs", 0) + 1,
@@ -113,6 +113,8 @@ class Router:
                 secs = seconds if secs is None else secs * 0.7 + seconds * 0.3
             if secs is not None:
                 entry["secs"] = round(secs, 1)
+            if succeeded:
+                self._failures.pop(id, None)  # It works again, so any hold or recent-failure penalty ends.
             stats = dict(self._stats)
             stats[id] = entry
             if len(stats) > 300:
@@ -197,7 +199,14 @@ class Router:
                     if (isinstance(entry, dict) and all(isinstance(entry.get(n, 0), (int, float))
                                                         and math.isfinite(entry.get(n, 0)) and entry.get(n, 0) >= 0
                                                         for n in ("ok", "fail", "runs", "secs"))):
-                        self._stats[key] = {n: entry[n] for n in ("ok", "fail", "runs", "secs", "last") if n in entry}
+                        self._stats[key] = {n: entry[n] for n in ("ok", "fail", "runs", "secs", "last", "hold")
+                                            if n in entry}
+                        try:
+                            hold = datetime.fromisoformat(entry.get("hold", ""))
+                            if hold.tzinfo is not None:
+                                self._failures[key] = hold
+                        except (TypeError, ValueError):
+                            pass
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             pass
 
@@ -257,9 +266,15 @@ class Router:
         with self._gate:
             return self._effective(id, self._now())
 
-    def report_failure(self, id: str):
+    def report_failure(self, id: str, minutes: int = 5):
+        """Lower an endpoint for a while. Holds longer than an hour, such as a retired account, persist."""
         with self._gate:
-            self._failures[id] = self._now() + timedelta(minutes=5)
+            until = self._now() + timedelta(minutes=minutes)
+            self._failures[id] = max(until, self._failures.get(id, until))
+            if minutes > 60:
+                stats = dict(self._stats)
+                stats[id] = {**stats.get(id, {}), "hold": self._failures[id].isoformat()}
+                self._save(self._manual, self._strengths, stats=stats)
 
     def rank(self, selected_domain=None, prompt="", *, direct_first=False, execute=False) -> list[Choice]:
         """Rank every endpoint for one task. Each choice carries its score breakdown.
@@ -311,7 +326,11 @@ class Router:
                     if secs is not None and (secs < 25 or secs > 240):
                         parts.append(("响应快" if secs < 25 else "响应慢", 3 if secs < 25 else -3))
                         reason.append("响应快" if secs < 25 else "响应慢")
-                if self._failures.get(e.id, now) > now:
+                held = self._failures.get(e.id, now)
+                if held > now + timedelta(hours=1):
+                    parts.append(("账号不可用", -90))
+                    reason.append("账号或客户端暂不可用，暂停推荐")
+                elif held > now:
                     parts.append(("近期失败", -90))
                     reason.append("近期调用失败，已降低优先级")
                 eligible = e.available and n != 0

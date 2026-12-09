@@ -38,6 +38,14 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ACT = frozenset({"codex-cli", "claude-cli", "gemini-cli", "antigravity-cli", "grok-cli", "hermes-cli"})
 ASK_TIMEOUT = 600
 ACT_TIMEOUT = 1800
+# Vendor messages meaning the account or client cannot be used at all, so retrying soon is pointless.
+_ACCOUNT_UNAVAILABLE = re.compile(
+    r"no longer supported|client is not supported|not supported for (?:this|your) account|"
+    r"subscription (?:has )?(?:expired|ended)|account (?:has been |is )?(?:suspended|disabled|deactivated)", re.I)
+
+
+def account_unavailable(detail: str) -> bool:
+    return bool(_ACCOUNT_UNAVAILABLE.search(detail or ""))
 
 
 @dataclass(frozen=True)

@@ -115,7 +115,7 @@ ENGLISH = {
     "打分 {score}": "Score {score}",
     "擅长度": "Fit", "额度未知": "Quota unknown", "额度将尽": "Almost out", "剩余额度": "Quota left",
     "临近重置": "Resets soon", "可直接运行": "Runs here", "成功率": "Success rate", "响应快": "Fast",
-    "响应慢": "Slow", "近期失败": "Recent failure",
+    "响应慢": "Slow", "近期失败": "Recent failure", "账号不可用": "Account unavailable",
     "备选  {names}": "Alternatives  {names}",
     "失败时依次交给  {names}": "If it fails, next  {names}",
     "上一位未完成，已自动交给 {name}": "The previous agent did not finish. Handed off to {name}",
